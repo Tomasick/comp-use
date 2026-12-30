@@ -4,8 +4,7 @@
 
 ## About
 
-**comp-use** is a local vision-based agent for Windows and Linux that sees your screen and controls your desktop.
-
+**comp-use** локальный агент на qwen 4 через basalt, который управляет пк через голос аля skydive
 Репозиторий: [https://github.com/Tomasick/comp-use](https://github.com/Tomasick/comp-use)
 
 
