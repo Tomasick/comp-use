@@ -13,6 +13,10 @@ Repository: [https://github.com/Tomasick/comp-use](https://github.com/Tomasick/c
 https://github.com/user-attachments/assets/a9f0f67c-03db-484d-8dc2-926186b3b8d7
 
 
+https://github.com/user-attachments/assets/04589fd5-8b6b-410a-ae17-998645166532
+
+
+
 
 **Unedited 1× real-time demo** — no speed-up, no cuts, no step-by-step instructions.
 
