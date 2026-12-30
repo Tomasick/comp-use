@@ -6,7 +6,6 @@
 
 **comp-use** is a local vision-based agent for Windows and Linux that sees your screen and controls your desktop.
 
-Repository: [https://github.com/Tomasick/comp-use](https://github.com/Tomasick/comp-use)
 
 
 
