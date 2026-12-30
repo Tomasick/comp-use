@@ -8,15 +8,19 @@
 
 Репозиторий: [https://github.com/Tomasick/comp-use](https://github.com/Tomasick/comp-use)
 
-<!-- Перетащи runs/demo_poe2/poe2_demo.mp4 прямо сюда в редакторе README на GitHub, чтобы встроить плеер -->
+
+
+https://github.com/user-attachments/assets/30786ead-e5b3-42a0-abad-0f5565252fdb
+
+
 
 **Демо без ускорения (1× real-time)** — без склеек, без монтажа и без пошаговых инструкций.
 
-> **Prompt:** *"I want to play Path of Exile 2 with a strong, high-damage league starter build that relies on projectiles. Do some real research across Mobalytics and other PoE2 build sites to find the best 3 starter classes/builds, verify them or find matching showcase videos on YouTube (leaving the best videos/tabs open so I can check them out), and write a clean Markdown summary of your top 3 picks with why they're strong to ~/cua-demo/poe2_starters.md. Keep the summary visible when you're done."*
+> **Prompt:** *""Draw a clean diagram of the 4-layer src/ architecture shown on the left in Excalidraw on the right.""*
 
-- **85 автономных ходов** за **2 мин 15 сек** (`135.7 с`)
-- **avg TTFT:** `1039 ms` | **KV-cache hit:** `85.5%` (`913,051 / 1,068,309` токенов)
-- **Что сделал сам:** поискал на YouTube → изучил тир-лист на Maxroll → отфильтровал стартеры на Mobalytics по `arrow` → оставил открытыми вкладки с видео (`Phoenix`, `Fubgun`, `Realm Gaming TV`) → собрал и вывел `~/cua-demo/poe2_starters.md` рядом с браузером в Kitty.
+Ходов: 35 (1× реального времени, без ускорения и склеек)
+avg TTFT: 1033 ms
+KV-cache hit: 84.4% (317,183 / 375,795 токенов)
 
 ---
 
