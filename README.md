@@ -8,7 +8,11 @@
 
 Repository: [https://github.com/Tomasick/comp-use](https://github.com/Tomasick/comp-use)
 
-<!-- Drag & drop runs/demo_poe2/poe2_demo.mp4 here in GitHub's README editor to embed the inline player -->
+
+
+https://github.com/user-attachments/assets/a9f0f67c-03db-484d-8dc2-926186b3b8d7
+
+
 
 **Unedited 1× real-time demo** — no speed-up, no cuts, no step-by-step instructions.
 
