@@ -1,0 +1,35 @@
+# Third-Party Notices
+
+This project (`comp-use`) is licensed under the **MIT License** (see [LICENSE](LICENSE)). It does not bundle third-party inference engines, model weights, or upstream source trees; users install them separately under their respective licenses.
+
+## Referenced / External Projects
+
+### FlashCUA
+- **Source:** https://github.com/Pranjal2041/FlashCUA
+- **License:** Apache License, Version 2.0
+- **Role:** Architectural inspiration for the RIL action protocol and computer-use orchestration loop. No upstream `FlashCUA` Python modules are imported by `src/`.
+- **Upstream notices from FlashCUA:**
+  - `vLLM` (https://github.com/vllm-project/vllm) — Apache License, Version 2.0
+  - `PEAR` (https://github.com/mit-han-lab/pear) — see upstream `pear_run/pear/LICENSE` and `pear_run/pear/NOTICE`
+  - `Earlybird` / `Moonshine` (https://github.com/sahilmahendrakar/earlybird) — MIT License
+
+### Basalt
+- **Source:** https://github.com/jesdga95/basalt (https://basaltllm.com)
+- **License:** MIT License, Copyright (c) 2026 Jesús Gulfo
+- **Role:** External local VLM inference server queried over HTTP/SSE (`127.0.0.1:8080`). Only the minimal template configuration `basalt/basalt_config.json` is included here.
+
+### GigaAM
+- **Source:** https://github.com/salute-developers/GigaAM
+- **License:** MIT License
+- **Role:** Optional CPU-only streaming Russian/English STT used by `stt/worker.py`. Model weights (`gigaam-v4-320ms`) are downloaded separately by the user.
+
+### Silero VAD
+- **Source:** https://github.com/snakers4/silero-vad
+- **License:** MIT License
+- **Role:** Optional CPU-only voice activity detection used by `stt/worker.py`.
+
+### Qwen4 Model Weights
+- **Role:** External vision-language model weights loaded by Basalt. Users download the weights separately and must comply with the model's own license.
+
+## Bundled Visual Assets
+- `native/hud-overlay/assets/lain-*.png`: stylized mascot sprites inspired by *Serial Experiments Lain*. Users distributing commercial or official builds should replace these assets with original artwork if required by their legal policy.

@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "alias": "qwen4",
+      "model": "models/Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt",
+      "gpu": 0,
+      "kv": "nvfp4",
+      "max-context": 65536,
+      "vision": "dynamic",
+      "media-cache": true,
+      "prompt-cache-root": 512,
+      "prompt-cache": 6,
+      "conversation-cache-mib": 1536,
+      "conversation-cache-slots": 4,
+      "conversation-cache-min-tokens": 2048,
+      "ple-io": "direct",
+      "vram-reserve-mib": 160,
+      "grammar": true,
+      "fit-max-tokens": true
+    }
+  ],
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "gbnf-grammar": "on"
+  }
+}

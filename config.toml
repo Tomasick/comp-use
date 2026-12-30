@@ -1,0 +1,138 @@
+# comp-use configuration file
+# Every option can also be overridden from the CLI (e.g. `./start.sh --chat --monitor DP-1`).
+# Inspect the effective resolved config at any time with: `./start.sh --show-config`
+
+[app]
+# Default mode when launching `./start.sh` without a task or mode flag.
+# Allowed values: "voice" | "chat" | "look"
+mode = "voice"
+
+# UI / HUD status language.
+# Allowed values: "en" | "ru"
+language = "en"
+
+# Hyprland monitor name (e.g. "DP-1", "HDMI-A-1"). Empty string = focused monitor.
+monitor = ""
+
+# Directory for session telemetry (run.json, turns.jsonl, trace.jsonl, frames/).
+runs_dir = "runs"
+
+# Save run logs and screenshots to `runs_dir`.
+save_logs = true
+
+# Print per-turn live latency trace lines to stdout.
+show_trace = true
+
+[platform]
+# Desktop OS adapter backend.
+# Allowed values: "auto" | "hyprland" | "windows"
+backend = "auto"
+
+[desktop]
+# Optional desktop/layout description injected into the system prompt.
+# Empty string = neutral Hyprland (Wayland) default.
+# Example:
+# machine = "a Linux desktop running Hyprland (Wayland) with a horizontal scrolling window layout"
+machine = ""
+
+# Optional custom window-manager keybinds injected into the system prompt.
+# Example:
+# keybinds = "key!super,space app launcher; key!super,w browser; key!super,return terminal; key!super,q close window; key!super,d maximize; key!super,f fullscreen"
+keybinds = ""
+
+[basalt]
+# Path to the external Basalt installation directory (relative to this config file, or absolute).
+dir = "basalt"
+
+# Path to the Basalt server JSON configuration file (relative to this config file, or absolute).
+config = "basalt/basalt_config.json"
+
+# HTTP URL of the running Basalt server (OpenAI-compatible API).
+url = "http://127.0.0.1:8080"
+
+# Model alias configured inside Basalt (`models[].alias`).
+model = "qwen4"
+
+# Automatically launch `<dir>/run_basalt.sh serve --config <config>` (or `bin/basalt.exe` on Windows) if `url` is not responding.
+auto_start = true
+
+# Optional extra PATH entries prepended when auto-starting Basalt (e.g. CUDA 13 DLL folders on Windows).
+extra_path = []
+
+[model]
+# Qwen4 reasoning effort level.
+# Allowed values: "off" | "low" | "high"
+effort = "low"
+
+# Maximum reasoning token budget per turn when effort != "off" (0 disables the cap).
+reasoning_budget = 512
+
+# Enforce UTF-8 GBNF grammar for RIL action output (recommended for reliability).
+use_grammar = true
+
+# Action decoding temperature (lower = more deterministic clicks/coords).
+temperature = 0.3
+
+# Thinking/reasoning phase temperature (used when effort != "off").
+thinking_temperature = 0.6
+
+# Repetition/penalty controls forwarded to Basalt.
+frequency_penalty = 0.25
+presence_penalty = 0.0
+repetition_penalty = 1.0
+penalty_last_n = 64
+
+[session]
+# Timeout per task in seconds.
+timeout_s = 300.0
+
+# Maximum model turns per task.
+max_turns = 100
+
+# Double-Esc fail-safe detection window in milliseconds.
+double_esc_ms = 450
+
+# Abort active task automatically when physical mouse is moved during agent actions.
+mouse_override = false
+
+# Background 3-level memory management (Level 2 tail warmup + Level 3 dynamic rebake).
+idle_compaction = true
+idle_debounce_s = 4.0
+task_tail_warmup_s = 12.0
+rebake_idle_s = 60.0
+
+[hud]
+# Start the local WebSocket server (`ws://127.0.0.1:<port>/ws`) for the overlay HUD.
+enabled = false
+
+# Automatically launch `./start_hud.sh` when `enabled = true` and the binary is built.
+auto_launch = true
+
+# Loopback WebSocket port for HUD events.
+port = 8765
+
+# Stream model reasoning text into the HUD overlay (hidden by default).
+show_reasoning = false
+
+[stt]
+# CPU-only GigaAM-v4 + Silero VAD worker paths ("auto" selects venv Python for current OS).
+python = "auto"
+script = "stt/worker.py"
+model_dir = "stt/models/gigaam-v4-320ms"
+
+# Trailing silence duration (ms) to finalize an utterance.
+silence_ms = 480
+
+# Silero VAD speech probability threshold (0.0 .. 1.0).
+vad_threshold = 0.5
+
+# GigaAM streaming future context window in milliseconds.
+future_ms = 320
+
+# PulseAudio/PipeWire microphone source name. Empty string = system default input.
+mic_device = ""
+
+# Optional custom barge-in stop words and soft correction words.
+# Empty arrays = built-in bilingual EN+RU defaults.
+stop_words = []
+correction_words = []

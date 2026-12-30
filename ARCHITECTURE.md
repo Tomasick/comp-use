@@ -1,0 +1,218 @@
+# ARCHITECTURE.md — Архитектура comp-use
+
+Этот документ описывает текущую архитектуру, протоколы и ключевые инварианты проекта.
+
+## Общая схема
+
+```mermaid
+flowchart LR
+    subgraph L3["Слой 3: src/app"]
+        CLI["cli.py (run / chat / voice / look)"]
+        VO["voice.py (VoiceController)"]
+        RL["runlog.py (run.json + turns.jsonl)"]
+    end
+
+    subgraph L2["Слой 2: src/engine"]
+        SE["session.py (AgentSession)"]
+        HI["history.py (ConversationHistory)"]
+        RE["reasoning.py (think history/compress)"]
+        ME["memory_rebake.py (3-level memory)"]
+        PA["pacer.py (PacingProfile + ActionPacer)"]
+    end
+
+    subgraph L1["Слой 1: src/adapters"]
+        BA["basalt.py (HTTP/1.1 keep-alive + SSE)"]
+        WA["wayland.py + wayland_proto.py"]
+        ST["stt.py (STTRouter + GigaAMWorker)"]
+    end
+
+    subgraph L0["Слой 0: src/core (Python stdlib)"]
+        TY["types.py"]
+        CO["coords.py (norm 0..1000 <-> 1536x864)"]
+        RI["ril_reader.py + ril_program.py"]
+        GR["grammar.py + prompt.py"]
+        MC["memory.py + memory_distill.py"]
+    end
+
+    subgraph NATIVE["native/wayland-bridge (Rust)"]
+        SC["capture.rs: wlr-screencopy + wl_shm"]
+        BM["bmp.rs: bilinear full-bleed -> /dev/shm"]
+        PT["pointer.rs: wlr-virtual-pointer"]
+        KB["keyboard.rs: zwp-virtual-keyboard (US+RU)"]
+        HY["hyprland.rs: .socket.sock (Lua)"]
+        FS["failsafe.rs: evdev Double-Esc"]
+    end
+
+    STT["stt/worker.py (CPU Silero VAD + GigaAM-v4)"]
+    SHM[("/dev/shm/comp-use-bridge-<pid>/frame_XX.bmp")]
+    BASALT["Basalt Server 127.0.0.1:8080 (Qwen4, media-cache: true)"]
+
+    CLI --> SE
+    VO --> SE
+    CLI --> RL
+    SE --> HI
+    SE --> BA
+    SE --> WA
+    VO --> ST
+    ST <-->|"stdin PCM / stdout NDJSON"| STT
+    WA <-->|"Unix socket NDJSON (<0.1 ms)"| NATIVE
+    SC --> BM --> SHM
+    SHM -.->|"image_url: /dev/shm/...bmp"| BASALT
+    BA <-->|"HTTP/SSE (x-session-conversations: 1)"| BASALT
+    L3 --> L2 --> L1 --> L0
+```
+
+## Инвентарь модулей
+
+### Слой 0 — `src/core/` (чистый Python stdlib, 0 внешних зависимостей)
+| Файл | Назначение |
+| --- | --- |
+| `types.py` | Frozen slotted модели: `MonitorGeometry`, `LetterboxSpec`, `LogicalPoint`, `RilEvent`/`RilText`/`RilBad`, `HarnessConfig` |
+| `coords.py` | `COORD_MAX = 1000`, `compute_letterbox()`, `model_to_logical()`, `logical_to_model()`, `validate_step_coords()`, `check_pointer_ready()` |
+| `memory.py` | Модели 3-уровневой памяти (`BakedMemoryState`, `MemoryLedger`, `BakedEpisode`), санитизация и детерминированный `prefilter_hot_tail()` (фрагменты `type!"..."`, `No-effect actions:`, `Errors:`, `;note!`) |
+| `memory_distill.py` | Промпт дистиллятора, парсер JSON-патча и слияние/тримминг леджера и эпизодов |
+| `ril_keys.py` | Таблицы и валидация клавиш (`MODIFIERS`, `SPECIAL_KEYS`, `KEY_CHAR_ALIASES`, `resolve_char()`, `is_valid_key()`) |
+| `ril_reader.py` | Потоковый `RilReader` (атомарная эмиссия `RilText` по закрывающей `"`) и `validate_step()` |
+| `ril_normalize.py` | Монотонный fallback-нормализатор `ProgramNormalizer` для `--no-grammar` |
+| `ril_program.py` | `extract_program()` (линейный fast-path для GBNF `«...»`), `classify_closing()`, `extract_ending()` |
+| `grammar.py` | UTF-8-совместимая GBNF-грамматика под Basalt (`build_grammar(enabled=...)`) |
+| `prompt.py` | Системный промпт Qwen4 + Hyprland под нативную шкалу `0..1000 × 0..1000` |
+| `hud_protocol.py` | Чистые модели событий WS v1 (`HudEvent`, `HudStepEvent` с `scroll_dir`) и `event_to_dict()` |
+| `loop_filter.py` | Суффиксный детектор и санитайзер зацикливаний (`detect_repetition_loop()`, `sanitize_loop_reply()`) |
+| `png.py` | Lossless stdlib-энкодер 24-bit BGR BMP → RGB PNG для датасета |
+| `trace.py` | `mono_ns()`, `TurnTrace`, `summarize_turn()`, `format_live_trace()` |
+
+### Слой 1 — `src/adapters/`
+| Файл | Назначение |
+| --- | --- |
+| `basalt_proto.py` | `BasaltError`, `BasaltRequestOptions`, `BasaltDelta`, `parse_sse_line()`, `build_chat_payload()`, `event_to_delta()` |
+| `basalt.py` | Прямой async HTTP/1.1 keep-alive + SSE клиент к Basalt (`BasaltClient`) |
+| `basalt_log.py` | Read-only tailer `engine.log` (`BasaltEngineLogTailer`) и `TCP_NODELAY` |
+| `wayland_proto.py` | `UnixBridgeClient` и протокол `BridgeTransport` (sync-ответы + async push `abort`) |
+| `wayland_types.py` | `CapturedFrame`, `ExecResult`, `CLICK_BUTTONS`, `select_monitor()`, `wrap_exec_reply()` |
+| `wayland.py` | `WaylandAdapter` — `execute()` возвращает `ExecResult` напрямую, пробрасывает `held` на мышь |
+| `stt_text.py` | `Stabilizer`, `BargeInDetector`, `is_noise_utterance()`, `norm_word()` |
+| `stt_stream.py` | `ClauseChunker` (`feed_delta_parts()`/`flush_parts()` до форматирования `raw`), `classify_speech_intent()`, `SttLogger` |
+| `stt_router.py` | `STTRouter` — маршрутизация NDJSON-событий в barge-in, частичные тексты и интенты |
+| `stt.py` | `SttConfig`, `GigaAMWorker` — жизненный цикл CPU-подпроцесса `stt/worker.py` |
+| `perfetto.py` | Экспорт `trace.jsonl` в Chrome/Perfetto Trace Event JSON (`export_perfetto()`) |
+
+### Слой 2 — `src/engine/`
+| Файл | Назначение |
+| --- | --- |
+| `history_models.py` | `HistoryTurn`, `HistoryBudget` (`for_context()`), `SHM_RING_LIMIT = 96`, оценщики токенов |
+| `history.py` | `ConversationHistory` (append-only префикс, 3-ступенчатый эпохальный компакт с гистерезисом) |
+| `reasoning.py` | `BASALT_WRAP_UP`, `strip_wrap_up()`, Cyrillic-aware `estimate_tokens()`, `compress_reasoning()`, `prepare_turn_reasoning()` |
+| `ports.py` | `DesktopPort`, `InferencePort`, `SessionHooks`, `TurnMetrics`, `TurnArtifactContext`, `TaskAccumulator`, `StreamState` |
+| `input_guard.py` | `BridgeInputGuard` — безопасный `release_all()` при interrupt, `timeout`, `max_turns` |
+| `gc_tracker.py` | `GcPauseTracker` — трекинг пауз `gc.callbacks` внутри `TurnTrace` |
+| `hud_format.py` | Русские подписи `describe_step()`, `extract_step_cursor()`, `extract_scroll_dir()`, `extract_message_prefix()` |
+| `hud_emit.py` | `TurnHudTracker` с нормализацией `LetterboxSpec` в `0..1000` и неблокирующие эмиттеры |
+| `settle.py` | `cancellable_sleep()`, `wait_for_settled_frame()` (двухрежимный polling: `first_change` и `stabilize` для `scroll!`/`drag!`) |
+| `pacer.py` | Единый `PacingProfile` + `ActionPacer` (`min_press_gap_ms=90`, анти-дубль `repeat_cooldown_ms=450`, матрица `SettlePlan`: `first_change` для кликов/клавиш/move/type, `stabilize` для `scroll!`/`drag!`) |
+| `memory_rebake.py` | `IdleMemoryManager` — VAD- и task-aware Level-2 warmup (`12 s`), двухветочный Level-3 ребейк (3A idle `60 s` / 3B hard debounce `4 s`, 2 свёрнутых хода хвоста, `DISTILL_MAX_TOKENS = 2048`) и аварийный клапан на 70% окна |
+| `turn_prep.py` | `StampState`, `validate_runtime_step()`, `build_turn_stamp()`, `build_history_turn()`, `record_stream_delta()`, `resolve_completion()`, `maybe_abort_loop()` |
+| `turn_trace.py` | `compute_prefix_hash()`, `finalize_turn_trace()`, `finish_turn_artifacts()` |
+| `session.py` | `AgentSession` — DI через порты, `ActionPacer`, потоковый цикл RIL, чистый дочит SSE до `[DONE]` |
+
+### Слой 3 — `src/app/`
+| Файл | Назначение |
+| --- | --- |
+| `config.py` | Stdlib-only загрузчик `config.toml` (`AppConfig`, `load_app_config()`, `format_shell_config()`, `--show-config`) |
+| `cli_args.py` | `build_parser()`, `parse_cli_args()` (дефолты из `config.toml` + CLI overrides), `build_harness_config()` |
+| `cli.py` | Точки входа `run`, `chat`, `voice`, `look`, `trace` (`python -m app`) |
+| `voice.py` | `VoiceController` (потоковый `on_stream_chunk`), `build_voice_router()` (классификация интентов по чистому `e2e`) |
+| `dataset.py` | Фоновый `DatasetRecorder` и `TaskCaptureHandle` (`frames/turn_XXXX.png` + `dataset.jsonl`) |
+| `runlog.py` | `AsyncLogSaver`, `LogSaveJob`, `make_run_dir()`, `write_run_files()` |
+| `hud_store.py` | `HudStateStore` — WS v1 авторитетная стейт-машина (мягкие голосовые переходы, сброс `cursor_visible`) |
+| `hud_server.py` | `HudServer` — неблокирующий loopback `aiohttp` WS-сервер |
+| `hud_bridge.py` | `HudBridge` — связка `AgentSession` + `STTRouter` + `HudServer` |
+
+### Нативный демон — `native/wayland-bridge/src/` (Rust)
+| Файл | Назначение |
+| --- | --- |
+| `protocol.rs` | NDJSON `Request` / `Response` / `PushEvent` |
+| `hyprland.rs` | Прямой IPC по `.socket.sock`: `j/monitors`, `cursorpos`, `dispatch hl.dsp.cursor.move({ x = X, y = Y })` (с fallback для старого Hyprland) |
+| `shm.rs` | Хелпер `memfd_create` для `wl_shm` и загрузки XKB keymap |
+| `bmp.rs` | Fixed-point bilinear / 2x2 box-linear ресайз, чистый full-bleed 24-bit BGR BMP, 64-bit FNV-1a hash diff, монотонный `ShmRing` (96 файлов без переиспользования путей) |
+| `capture.rs` | Постоянный `zwlr_screencopy_manager_v1` + `wl_shm`; сигнатура дедупликации `(hash, w, h, cursor_canvas)` гарантирует обновление красного `+` при клике/наведении на статичный UI |
+| `pointer.rs` | Постоянный `zwlr_virtual_pointer_v1` с парковкой/возвратом пользовательского курсора (старый встроенный курсор-оверлей удалён) |
+| `keyboard.rs` | Постоянный `zwp_virtual_keyboard_v1` с **2-групповой XKB-раскладкой (`US` + `RU`)**, `KeyTiming`, `with_held_mods()` для модификаторов мыши и динамическим слотом `evdev 195` |
+| `hud_sync.rs` | RAII-клиент скрытия `comp-use-hud` на время `screencopy` |
+| `failsafe.rs` | Фоновый `evdev` поток **Double-Esc** (`2× KEY_ESC` за `450 мс`, фильтрация виртуальных клавиатур) |
+| `main.rs` | Unix-сокет, event loop, graceful shutdown и автоочистка `/dev/shm` |
+
+### Нативный HUD — `native/hud-overlay/src/` (Rust, pure CPU, 0 MB VRAM)
+| Файл | Назначение |
+| --- | --- |
+| `assets.rs` | 5 вшитых альфа-вырезанных RGBA PNG поз Lain (`idle`, `thinking`, `working`, `takeover`, `abort`) с красной заколкой `X` |
+| `config.rs` | Чтение/атомарное сохранение позиции и размера маскота в `~/.config/comp-use/hud.json` (`ring_diameter 48..180 px`) |
+| `protocol.rs` | Десериализация WS v1 (`ws://127.0.0.1:8765/ws`) и парсер координат `0..1000` (приоритет `label` для `click`/`double`) |
+| `state.rs` | Детерминированная стейт-машина: 8 состояний, дуговой вылет/возврат курсора, речь всегда у курсора (edge-flip, избегание маскота), drag/resize |
+| `render/{mod,mascot,cursor,speech}.rs` | `tiny-skia` + `cosmic-text` в `ARGB8888` (`BGRA`) с `DamageRect`, feathered ink-scrim, микро-тенью глифов и процедурным красным оптическим кольцом |
+| `platform/{mod,wayland,windows}.rs` | `OverlaySurface` trait; Wayland `zwlr_layer_shell_v1` (`namespace = "comp-use-hud"`, скрытие на время захвата через `$XDG_RUNTIME_DIR/comp-use-hud.sock` + правило `no_anim`, динамический `input_region` + неблокирующий `wl_pointer`), Windows-заглушка |
+| `ws.rs` / `main.rs` | Переподключаемый поток WS v1, CLI (`--ws`, `--monitor`, `--anchor`, `--size`), адаптивный event loop (~0% CPU в idle) |
+
+## Ключевые архитектурные решения и инварианты
+
+### 1. Захват экрана без JPEG и base64
+- Basalt в `basalt/serve/engine/vision.py` пропускает несжатый 24-bit BMP (`b"BM"`) без Pillow/перекодировки и на `127.0.0.1` читает локальные пути напрямую.
+- `wayland-bridge` снимает кадр через `wlr-screencopy` в переиспользуемый `wl_shm`-буфер (~15–20 мс на `2560×1440`), сравнивает 64-битный хэш (при неизменном экране возвращает `changed: false` без записи BMP) и пишет готовый чистый `1536×864` BMP (3 981 366 байт) в кольцевой буфер `/dev/shm/comp-use-bridge-<pid>/`.
+
+### 2. Нативная шкала Qwen4 `0..1000 × 0..1000` и чистый кадр `1536×864`
+- **Жёсткий инвариант:** все координаты модели (`click!`, `right!`, `drag!`, `scroll!`, а также `pointer` в служебном штампе кадра) передаются строго в **нативной нормализованной шкале Qwen4 `0..1000 × 0..1000`** (`COORD_MAX = 1000`). **Запрещено** просить модель выдавать пиксельные координаты, добавлять чёрные полосы/линейки к кадру или рисовать жёлтые координатные сетки поверх изображения.
+- **Почему:** Qwen4 обучена предсказывать координаты как долю всего переданного изображения. Любая чёрная линейка сдвигает все предсказания на долю её толщины, а жёлтая сетка с подписями игнорируется моделью. Даже на чистом `1280×720` требование пикселей вызывает периодические «срывы» в `0..1000`.
+- **Результаты локального бенчмарка Basalt (`qwen4`, `temperature=0.0`, `effort=low`, `reasoning_budget=256`, реальные мелкие цели):**
+
+| Конфигурация | Попадания | Медиана `d` | Медиана `\|dx\|` | Медиана `\|dy\|` | Примечание |
+| --- | --- | --- | --- | --- | --- |
+| `1280×736` (16 px чёрная полоса X, пиксели) | `3/13` (23.1%) | `16.0 px` | `10.0 px` | `13.0 px` | Систематический сдвиг по Y `-13..-16 px` ($720 \times 16/736 = 15.65\text{ px}$) |
+| `1312×736` (чёрные полосы X + Y, пиксели) | `1/13` (7.7%) | `33.2 px` | `32.0 px` | `13.0 px` | Дополнительный сдвиг по X `-31.2 px` ($1280 \times 32/1312$) |
+| `640×640` кроп с жёлтой сеткой | `0/13` (0.0%) | `233.8 px` | `228.0 px` | `52.0 px` | Модель игнорирует подписи сетки и выдаёт доли кропа |
+| Чистый `1280×720` (пиксели) | `13/15` (86.7%) | `4.5 px` | `4.0 px` | `1.0 px` | Срывается в `0..1000` (напр. e-commerce card: `397` вместо `508`) |
+| **Чистый `1280×720` + нативная `0..1000 × 0..1000`** | **`15/15` (100.0%)** | **`3.0 px`** | **`2.0 px`** | **`1.0 px`** | **100% попаданий на всех 15 реальных мелких целях** |
+
+- **Чистый full-bleed кадр и кратность ViT:** основной кадр **`1536×864`** (`48×27 = 1296` ViT-токенов, точные `16:9` и кратность `QWEN4_VIT_FACTOR = 32`, `0%` ресемплинга в `basalt-vision`; ранее `1280×720` некратно `32` по высоте и сжималось в Basalt до `1280×704`).
+- **Мультимониторность Hyprland:** `model_to_logical()` зажимает координаты в активную область `1536×864`, переводит в логический размер монитора (`physical / scale`) и прибавляет смещение `(monitor.x, monitor.y)`.
+- Позиционирование курсора идёт через Lua-диспетчер Hyprland 0.57+: `dispatch hl.dsp.cursor.move({ x = X, y = Y })` (проверено на двухмониторной L-конфигурации `HDMI-A-1 (0,180)` + `DP-1 (1920,0)`).
+
+### 3. Ввод текста и 2-групповая раскладка `US + RU`
+- Ранняя реализация вешала кириллицу на `evdev 130..163`, которые в Linux пересекаются со спецклавишами (`135=KEY_PASTE`, `142=KEY_SLEEP`, `158=KEY_BACK`) и ломали ввод в браузере.
+- Сейчас `keyboard.rs` загружает один стандартный 2-групповой XKB keymap (`Group1 = US`, `Group2 = RU` на обычных буквенных `evdev 16..53` и `41` для `ё`/`Ё` с официальными `Cyrillic_*` keysym) и переключает группу через `vk.modifiers(mods, 0, 0, group)`.
+- `keyboard.rs` использует единый `KeyTiming` (`mod_settle=6 ms`, `key_hold=8 ms`, `inter_key=4 ms`) и синхронизирует Wayland через `conn.roundtrip()`. Группа `RU` остаётся sticky между стриминговыми чанками `type_text()` (устраняет потерю кириллицы в Qt6/Telegram) и автоматически возвращается в `US (0)` на US-символах и любых `press()` / `keydown()` / `release_all()`. Редкие символы (`«`, `»`, `—`, эмодзи) идут через свободный `evdev 195`.
+
+### 4. Fail-safe и голосовой barge-in
+- Угол экрана `(0, 0)` полностью убран.
+- `failsafe.rs` слушает физические клавиатуры через `/dev/input/event*` (исключая `BUS_VIRTUAL` и имена с `virtual`/`ydotool`/`comp-use`). Два нажатия `KEY_ESC` за `450 мс` мгновенно выполняют `release_all()` внутри демона и пушат `{"event":"abort","reason":"double_esc"}` в Python.
+- `stt/worker.py` работает строго на CPU (`CUDA_VISIBLE_DEVICES=""` до импорта `torch`/`onnxruntime`), чтобы вся 12 GB VRAM оставалась Basalt. `BargeInDetector` срабатывает один раз на фразу по словам `стоп`/`отмена`/`хватит`/`стой`.
+- `VoiceController` дожидается завершения прерванной задачи перед стартом следующей или перед `reset()` и перехватывает все исключения без утечек `Task exception was never retrieved`.
+
+### 5. KV-cache и 3-уровневая память Basalt
+- В `basalt/basalt_config.json` включены `"media-cache": true`, `"prompt-cache-root": 512`, `"prompt-cache": 6` и `"max-context": 65536` (`kv: "nvfp4"`). Опционально можно добавить `"expert-profile-save": "/path/to/qwen4-cua.prof"` для сохранения профиля MoE expert-cache между перезапусками.
+- Каждый запрос идёт с `x-session-conversations: 1`, `x-session-id` и стабильным `session_id`; `AgentSession` сохраняет append-only префикс между командами подряд в `chat` / `voice` (без синхронного сброса `<think>` на старте новой задачи).
+- **Level 1 (эпохальная компакция картинок):** каждые `10` живых скринов (`max_live_images=10`) сворачивает старые кадры до `keep_recent_images=2`, оставляет `keep_full_reasoning_turns=2` последних рассуждений и очищает старые `<think>`.
+- **Level 2 (фоновый warmup после 12 с тишины):** `IdleMemoryManager` (`task_tail_warmup_s=12.0`, блокируется на время активного `run_task()` и речи VAD) очищает `<think>` и прогревает `prompt-cache-root` в VRAM.
+- **Level 3 (двухветочный LLM-ребейк, `DISTILL_MAX_TOKENS=2048`):** детерминированный `prefilter_hot_tail()` сохраняет фрагменты `type!"..."`, `No-effect actions:`, `Errors:` и `;note!`, после чего дистиллятор обновляет `<session_memory>`. Branch 3A (мягкий idle `rebake_idle_s=60.0`) чистит хвост до `0` ходов; Branch 3B (жёсткий триггер на `>= 30` ходов / `12K` текстовых токенов, дебаунс `idle_debounce_s=4.0`) оставляет `2` свёрнутых хода хвоста. На `70%` окна срабатывает аварийный клапан `run_emergency_rebake()`.
+- Стрим SSE дочитывается до `[DONE]`, поэтому Basalt завершает запросы чистым `end=stop` и возвращает точные `cached_tokens`.
+- Проверено на живых сессиях по 221 и 389 ходов: **KV-cache hit 85.4–85.8%**, 0 сбросов кэша на границах команд, 0 гонок ребейка, медианный TTFA `1236 мс` (`950 мс` TTFT) на изменённом кадре и `466 мс` на статичном кадре.
+
+## Кроссплатформенный слой (OS-независимое ядро + адаптеры)
+
+- **Python Layer 1 (`src/adapters/desktop/`):**
+  - `types.py` (`CapturedFrame`, `ExecResult`, `parse_monitor` с опциональным `dpi_scale`);
+  - `transport.py` (`BridgeTransport`, `StreamBridgeClient`, `resolve_bridge_binary`);
+  - `unix_client.py` (`UnixBridgeClient`, Linux `AF_UNIX` → `wayland-bridge`);
+  - `tcp_client.py` (`TcpBridgeClient`, Windows loopback `127.0.0.1:0` + `COMP_USE_BRIDGE_TOKEN` + `ChildProcessJob`);
+  - `adapter.py` (`DesktopBridgeAdapter`) и `factory.py` (`create_desktop_backend("auto" | "hyprland" | "windows")`).
+- **Python Layer 1 (`src/adapters/audio/`):**
+  - `base.py` (`AudioSource`), `subprocess_source.py` (`parec` / `ffmpeg`), `windows_wasapi.py` (`sounddevice` + `WasapiSettings(auto_convert=True)`), `factory.py`.
+- **Rust workspace (`native/Cargo.toml`, `default-members = ["bridge-core", "hud-overlay"]`):**
+  - `native/bridge-core/`: общий NDJSON-протокол (`mono_ns()` через `CLOCK_MONOTONIC` / `QueryPerformanceCounter`), `FrameRing` + 24-bit BGR BMP энкодер, `DoubleEscDetector` / `MouseOverrideDetector`, `should_use_clipboard_paste()`;
+  - `native/wayland-bridge/`: Linux/Hyprland адаптер;
+  - `native/windows-bridge/`: Windows 10/11 адаптер (DPI v2 с `scale = 1.0` и `dpi_scale`, DXGI Desktop Duplication с кэшем статичного кадра и GDI fallback, `SendInput` + `KEYEVENTF_UNICODE`, Win32 Clipboard с `HWND_MESSAGE` и защитой `Win+V`, lock-free `WH_KEYBOARD_LL`/`WH_MOUSE_LL`, `127.0.0.1:0` + auth token + stdin EOF watchdog).
+- **Windows HUD (`native/hud-overlay/src/platform/windows.rs`):** top-down 32-bit DIB (`biHeight = -h`), `UpdateLayeredWindow` (`AC_SRC_ALPHA`), `WDA_EXCLUDEFROMCAPTURE`, `WM_NCHITTEST` click-through, `WM_MOUSEACTIVATE -> MA_NOACTIVATE`, `%APPDATA%\comp-use\hud.json`.
+
+## Roadmap и известные ограничения
+1. **Возврат курсора в `wayland-bridge`:** `restore_user_cursor()` возвращает пользовательскую мышь через `2 мс` после клика, что может мешать hover-чувствительным приложениям вроде Blender (хоткеи в 3D Viewport, контекстные меню ПКМ и выделение).
+2. **Разбивка крупных модулей (`WARN > 280`):** при дальнейшем росте разбить модули, близкие к лимиту `350` строк (`src/engine/session.py`, `src/engine/history.py`, `src/core/memory.py`).
+3. **Лёгкий просмотрщик прогонов:** при желании добавить генератор HTML-отчёта по `runs/<run>/turns.jsonl`.

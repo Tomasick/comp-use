@@ -1,0 +1,14 @@
+# CPU-only STT dependencies for `stt/worker.py` (keeps all GPU VRAM free for Basalt).
+# Install in two steps so pip/uv does not pull multi-GB CUDA PyTorch wheels:
+#
+#   uv venv stt/.venv --python 3.12
+#   uv pip install --python stt/.venv/bin/python \
+#     --index-url https://download.pytorch.org/whl/cpu \
+#     "torch>=2.6,<2.10" "torchaudio>=2.6,<2.10"
+#   uv pip install --python stt/.venv/bin/python -r stt/requirements.txt
+
+numpy>=2.0,<3
+silero-vad>=6.0
+onnx>=1.19,<2
+onnxruntime>=1.23,<2
+gigaam @ git+https://github.com/salute-developers/GigaAM.git@323ca6982c2238f9a7dd728e769dce09e1bcb908

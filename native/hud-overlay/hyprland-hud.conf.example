@@ -1,0 +1,6 @@
+# comp-use Tactile Hi-Fi HUD layer rule for Hyprland (`~/.config/hypr/hyprland.conf`).
+# Disables fade animations so capture-time hide/show over `$XDG_RUNTIME_DIR/comp-use-hud.sock` is instant.
+# Do NOT set `no_screen_share` / `noscreenshare` on a fullscreen layer-shell surface:
+# Hyprland blacks out the entire monitor during `zwlr_screencopy`.
+
+layerrule = noanim, comp-use-hud

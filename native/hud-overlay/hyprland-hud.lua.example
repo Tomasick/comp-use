@@ -1,0 +1,11 @@
+-- comp-use Tactile Hi-Fi HUD layer rule for Hyprland 0.57+ (Lua config).
+-- Add this snippet to your Hyprland Lua config and run `hyprctl reload`.
+-- Do NOT set `no_screen_share = true` on a fullscreen layer-shell surface:
+-- Hyprland blacks out the entire monitor during `zwlr_screencopy`.
+-- Instead, `wayland-bridge` hides/shows the HUD over `$XDG_RUNTIME_DIR/comp-use-hud.sock`.
+
+hl.layer_rule({
+    name    = "comp-use-hud",
+    match   = { namespace = "^(comp-use-hud)$" },
+    no_anim = true,
+})

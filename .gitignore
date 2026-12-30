@@ -1,0 +1,58 @@
+# Python & caches
+.venv/
+.cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+
+# Runtime logs, runs & local screenshots
+*.log
+*.perfetto.json
+runs/
+eval_lab/
+*.bmp
+_trash/
+scripts/bench_basalt_vram.py
+
+# Native Rust build artifacts
+native/target/
+native/bridge-core/target/
+native/wayland-bridge/target/
+native/windows-bridge/target/
+native/hud-overlay/target/
+
+# Worktrees, IDE & scratch
+AGENTS.md
+WINDOWS_PORT_AUDIT.md
+.worktrees/
+.superpowers/
+.vscode/
+.idea/
+.DS_Store
+*.swp
+
+# Secrets & local env
+config.local.toml
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+
+# Model weights & runtime profiles
+*.basalt
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.prof
+*.totals.json
+
+# External / read-only upstream & heavy dirs
+FlashCUA/
+stt/.venv/
+stt/models/
+basalt/*
+!basalt/basalt_config.json

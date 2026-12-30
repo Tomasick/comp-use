@@ -1,0 +1,144 @@
+"""Argument parser and `HarnessConfig` builder for the CLI (Layer 3)."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from app.config import AppConfig, load_app_config
+from core.types import HarnessConfig
+
+
+def _add_desktop_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
+    parser.add_argument("--config", type=Path, default=None, help="Path to config.toml")
+    parser.add_argument("--language", default=cfg.language, choices=["en", "ru"])
+    parser.add_argument("--backend", default=cfg.backend, choices=["auto", "hyprland", "windows"])
+    parser.add_argument("--machine", default=cfg.desktop_machine)
+    parser.add_argument("--keybinds", default=cfg.desktop_keybinds)
+    parser.add_argument("--monitor", default=cfg.monitor, help="Desktop monitor (default: focus)")
+
+
+def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
+    _add_desktop_args(parser, cfg)
+    parser.add_argument("--basalt-url", default=cfg.basalt_url)
+    parser.add_argument("--model", default=cfg.basalt_model)
+    parser.add_argument("--effort", default=cfg.effort, choices=["off", "low", "high"])
+    parser.add_argument("--temperature", type=float, default=cfg.temperature)
+    parser.add_argument("--thinking-temperature", type=float, default=cfg.thinking_temperature)
+    parser.add_argument("--frequency-penalty", type=float, default=cfg.frequency_penalty)
+    parser.add_argument("--presence-penalty", type=float, default=cfg.presence_penalty)
+    parser.add_argument("--repetition-penalty", type=float, default=cfg.repetition_penalty)
+    parser.add_argument("--penalty-last-n", type=int, default=cfg.penalty_last_n)
+    parser.add_argument("--reasoning-budget", type=int, default=cfg.reasoning_budget)
+    parser.add_argument(
+        "--no-grammar", dest="no_grammar", action="store_true", default=not cfg.use_grammar
+    )
+    parser.add_argument("--grammar", dest="no_grammar", action="store_false")
+    parser.add_argument("--double-esc-ms", type=int, default=cfg.double_esc_ms)
+    parser.add_argument(
+        "--mouse-override",
+        dest="mouse_override",
+        action="store_true",
+        default=cfg.mouse_override,
+    )
+    parser.add_argument("--no-mouse-override", dest="mouse_override", action="store_false")
+    parser.add_argument(
+        "--no-idle-compaction",
+        dest="idle_compaction",
+        action="store_false",
+        default=cfg.idle_compaction,
+    )
+    parser.add_argument("--idle-debounce-s", type=float, default=cfg.idle_debounce_s)
+    parser.add_argument("--task-tail-warmup-s", type=float, default=cfg.task_tail_warmup_s)
+    parser.add_argument("--rebake-idle-s", type=float, default=cfg.rebake_idle_s)
+    parser.add_argument("--timeout", type=float, default=cfg.timeout_s)
+    parser.add_argument("--max-turns", type=int, default=cfg.max_turns)
+    parser.add_argument("--no-log", dest="no_log", action="store_true", default=not cfg.save_logs)
+    parser.add_argument("--log", dest="no_log", action="store_false")
+    parser.add_argument(
+        "--no-trace", dest="no_trace", action="store_true", default=not cfg.show_trace
+    )
+    parser.add_argument("--trace", dest="no_trace", action="store_false")
+    parser.add_argument("--hud", dest="hud", action="store_true", default=cfg.hud_enabled)
+    parser.add_argument("--no-hud", dest="hud", action="store_false")
+    parser.add_argument("--hud-port", type=int, default=cfg.hud_port)
+    parser.add_argument(
+        "--hud-reasoning", dest="hud_reasoning", action="store_true", default=cfg.hud_show_reasoning
+    )
+    parser.add_argument("--runs-dir", type=Path, default=cfg.runs_dir)
+
+
+def _add_voice_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
+    parser.add_argument("--stt-python", type=Path, default=cfg.stt_python)
+    parser.add_argument("--stt-script", type=Path, default=cfg.stt_script)
+    parser.add_argument("--stt-model-dir", type=Path, default=cfg.stt_model_dir)
+    parser.add_argument("--silence-ms", type=int, default=cfg.silence_ms)
+    parser.add_argument("--vad-threshold", type=float, default=cfg.vad_threshold)
+    parser.add_argument("--future-ms", type=int, default=cfg.future_ms)
+    parser.add_argument("--audio", type=Path, default=None)
+    parser.add_argument("--mic-device", default=cfg.mic_device)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.set_defaults(
+        stt_stop_words=cfg.stt_stop_words, stt_correction_words=cfg.stt_correction_words
+    )
+
+
+def build_parser(cfg: AppConfig | None = None) -> argparse.ArgumentParser:
+    """Create the argument parser for `run`, `chat`, `voice`, `look`, and `trace`."""
+    resolved = cfg if cfg is not None else AppConfig()
+    parser = argparse.ArgumentParser(description="comp-use local computer-use agent")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("run", "chat", "voice", "look"):
+        cmd = sub.add_parser(name)
+        _add_common_args(cmd, resolved)
+        if name == "run":
+            cmd.add_argument("task")
+        elif name == "look":
+            cmd.add_argument("--save", type=Path, default=None)
+        elif name == "voice":
+            _add_voice_args(cmd, resolved)
+    tr = sub.add_parser("trace", help="Export trace.jsonl to Perfetto JSON")
+    tr.add_argument("trace_jsonl", type=Path)
+    tr.add_argument("--out", type=Path, default=None)
+    return parser
+
+
+def _extract_config_path(argv: list[str] | None) -> Path | None:
+    items = list(argv) if argv is not None else []
+    for idx, arg in enumerate(items):
+        if arg == "--config" and idx + 1 < len(items):
+            return Path(items[idx + 1])
+        if arg.startswith("--config="):
+            return Path(arg.split("=", 1)[1])
+    return None
+
+
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Load `config.toml` defaults first, then apply CLI overrides."""
+    cfg_path = _extract_config_path(argv)
+    cfg = load_app_config(cfg_path)
+    return build_parser(cfg).parse_args(argv)
+
+
+def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
+    """Build a `HarnessConfig` from parsed CLI arguments."""
+    return HarnessConfig(
+        basalt_url=args.basalt_url,
+        basalt_model=args.model,
+        use_grammar=not args.no_grammar,
+        effort=args.effort,
+        temperature=args.temperature,
+        thinking_temperature=args.thinking_temperature,
+        frequency_penalty=args.frequency_penalty,
+        presence_penalty=args.presence_penalty,
+        repetition_penalty=args.repetition_penalty,
+        penalty_last_n=args.penalty_last_n,
+        reasoning_budget_tokens=args.reasoning_budget,
+        language=args.language,
+        double_esc_ms=args.double_esc_ms,
+        mouse_override=args.mouse_override,
+        idle_compaction=args.idle_compaction,
+        idle_debounce_s=args.idle_debounce_s,
+        task_tail_warmup_s=args.task_tail_warmup_s,
+        rebake_idle_s=args.rebake_idle_s,
+    )

@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "bridge-core",
+    "hud-overlay",
+    "wayland-bridge",
+    "windows-bridge",
+]
+default-members = [
+    "bridge-core",
+    "hud-overlay",
+]
