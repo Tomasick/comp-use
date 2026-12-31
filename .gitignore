@@ -12,7 +12,8 @@ runs/
 eval_lab/
 *.bmp
 _trash/
-scripts/bench_basalt_vram.py
+scripts/bench_*.py
+bench_*_results.json
 
 # Native Rust build artifacts
 native/target/
@@ -20,6 +21,7 @@ native/bridge-core/target/
 native/wayland-bridge/target/
 native/windows-bridge/target/
 native/hud-overlay/target/
+native/tinyasr-worker/target/
 
 # Worktrees, IDE & scratch
 AGENTS.md
@@ -56,3 +58,4 @@ stt/.venv/
 stt/models/
 basalt/*
 !basalt/basalt_config.json
+basalt-main/

@@ -127,3 +127,39 @@ class VoicePrimeTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.12)
         self.assertEqual(inf_off.requests, [])
         self.assertEqual(desktop_off.calls, [])
+
+    async def test_awaits_in_flight_warming_prime_instead_of_cancelling(self) -> None:
+        class _SlowInference(_FakeInference):
+            async def stream_chat(
+                self,
+                messages: list[dict[str, Any]],
+                options: BasaltRequestOptions,
+                *,
+                cancel_event: asyncio.Event | None = None,
+                trace: Any = None,
+                timeout_s: float | None = None,
+            ) -> AsyncIterator[BasaltDelta]:
+                del trace, timeout_s
+                self.requests.append((messages, options))
+                await asyncio.sleep(0.12)
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                yield BasaltDelta(text="«noop!»", finished=True, finish_reason="stop")
+
+        history = ConversationHistory("sys")
+        desktop = _FakeDesktop()
+        inf = _SlowInference()
+        guard = BridgeInputGuard(desktop)
+        events: list[str] = []
+        primer = VoiceScreenPrimer(
+            PrimeDeps(history, inf, desktop, guard, HarnessConfig(voice_prime=True, effort="low")),
+            clock_s=lambda: 10.0,
+            on_event=events.append,
+        )
+        primer.on_voice_active(True, task_active=False, need_full=True)
+        await asyncio.sleep(0.11)  # past 80ms debounce, mid-stream inside _warm_frame()
+        reused = await primer.take_primed_frame()
+        self.assertIsNotNone(reused)
+        assert reused is not None
+        self.assertEqual(reused.path, "shm/frame_000001.bmp")
+        self.assertIn("voice_prime_ready", events)

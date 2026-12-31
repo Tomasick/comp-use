@@ -19,6 +19,7 @@ from engine.ports import DesktopPort, InferencePort
 PRIME_DEBOUNCE_MS = 80
 PRIME_COOLDOWN_S = 1.0
 PRIME_MAX_AGE_S = 10.0
+PRIME_AWAIT_S = 1.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +57,8 @@ class VoiceScreenPrimer:
         self._cancel = asyncio.Event()
         self._primed: _PrimedFrame | None = None
         self._last_prime_s: float = -PRIME_COOLDOWN_S
+        self._warming: bool = False
+        self._warming_version: int | None = None
 
     def _emit(self, message: str) -> None:
         if self._on_event is not None:
@@ -85,6 +88,8 @@ class VoiceScreenPrimer:
         """Cancel in-flight priming and discard cached primed frames."""
         self.cancel_now()
         self._primed = None
+        self._warming = False
+        self._warming_version = None
         self._last_prime_s = -PRIME_COOLDOWN_S
 
     async def cancel_and_wait(self) -> None:
@@ -125,7 +130,14 @@ class VoiceScreenPrimer:
             if cancel.is_set() or not frame.changed or frame.path is None:
                 return
             snap_ver = self._deps.history.version
-            if await self._warm_frame(frame, cancel) and self._deps.history.version == snap_ver:
+            self._warming_version = snap_ver
+            self._warming = True
+            try:
+                ok = await self._warm_frame(frame, cancel)
+            finally:
+                self._warming = False
+                self._warming_version = None
+            if ok and self._deps.history.version == snap_ver:
                 self._primed = _PrimedFrame(frame, snap_ver, self._clock_s())
                 self._emit("voice_prime_ready")
         except Exception as exc:
@@ -133,7 +145,21 @@ class VoiceScreenPrimer:
 
     async def take_primed_frame(self) -> CapturedFrame | None:
         """Return the primed frame if still fresh and screen pixels have not changed."""
-        await self.cancel_and_wait()
+        task = self._task
+        if (
+            task is not None
+            and not task.done()
+            and self._warming
+            and self._warming_version == self._deps.history.version
+        ):
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=PRIME_AWAIT_S)
+            except (TimeoutError, asyncio.CancelledError, Exception):
+                await self.cancel_and_wait()
+            else:
+                self._task = None
+        else:
+            await self.cancel_and_wait()
         primed, self._primed = self._primed, None
         if primed is None or primed.history_version != self._deps.history.version:
             return None
