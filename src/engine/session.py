@@ -6,7 +6,6 @@ import asyncio
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import replace
 from typing import Any
 
 import engine.turn_prep as tp
@@ -15,7 +14,7 @@ from adapters.desktop.types import CapturedFrame
 from core.grammar import build_grammar
 from core.prompt import DEFAULT_HYPRLAND_MACHINE, build_system_prompt
 from core.ril_reader import RilReader
-from core.trace import TurnTrace, mono_ns
+from core.trace import TurnTrace
 from core.types import HarnessConfig, RilEvent
 from engine.gc_tracker import GcPauseTracker
 from engine.history import ConversationHistory
@@ -41,11 +40,12 @@ from engine.ports import (
     TurnArtifactContext,
     TurnDatasetRecord,
     TurnMetrics,
-    record_exec_telemetry,
 )
-from engine.settle import settle_desktop
+from engine.settle import adjust_plan_for_elapsed, extract_focus_point, settle_desktop
+from engine.turn_exec import ChunkExecEnv, execute_ril_chunk
 from engine.turn_prep import StampState
 from engine.turn_trace import finish_turn_artifacts
+from engine.voice_prime import PrimeDeps, VoiceScreenPrimer
 
 
 class AgentSession:
@@ -87,6 +87,9 @@ class AgentSession:
         self._idle_memory = IdleMemoryManager(
             self.history, self.inference, self.config, on_event=self._on_memory_event
         )
+        deps = PrimeDeps(self.history, self.inference, desktop, self._input, self.config)
+        self._primer = VoiceScreenPrimer(deps, on_event=self._on_memory_event)
+        self._task_active, self._last_exec_done_ms = False, None
 
     def _on_memory_event(self, event: str) -> None:
         if self._hooks.on_memory_event is not None:
@@ -108,19 +111,21 @@ class AgentSession:
         self._hooks = hooks
 
     def _drop_prefetched(self) -> None:
-        self._need_full_frame = self._need_full_frame or (
-            self._prefetched_frame is not None and self._prefetched_frame.changed
-        )
-        self._prefetched_frame = None
+        ch = self._prefetched_frame is not None and self._prefetched_frame.changed
+        self._need_full_frame, self._prefetched_frame = self._need_full_frame or ch, None
 
     def notify_voice_active(self, active: bool) -> None:
-        """Forward microphone VAD speech state to the idle memory manager."""
+        """Forward microphone VAD speech state to idle memory and speculative screen priming."""
         self._idle_memory.notify_voice_active(active)
+        self._primer.on_voice_active(
+            active, task_active=self._task_active, need_full=self._need_full_frame
+        )
 
     def interrupt(self, reason: str = "interrupted") -> None:
         """Cancel the active SSE stream and release all held keys/buttons immediately."""
         self._interrupt_reason = reason
         self._idle_memory.cancel_now()
+        self._primer.cancel_now()
         self._cancel_event.set()
         self._drop_prefetched()
         self._speech_queue.clear()
@@ -128,18 +133,22 @@ class AgentSession:
         self._input.release_now()
         emit_interrupt(self._hooks, reason)
 
-    def reset(self) -> None:
-        """Clear local history and rotate Basalt's session ID."""
-        self._idle_memory.reset()
-        self.history.clear()
-        self.inference.new_session()
+    def _clear_counters(self) -> None:
         self._input.clear_held()
         self._pacer.reset()
         self._speech_queue.clear()
-        self._last_error, self._last_action_ms = None, None
-        self._prose_streak, self._turn_counter, self._task_counter = 0, 0, 0
-        emit_reset(self._hooks)
+        self._last_error = self._last_action_ms = self._last_exec_done_ms = None
+        self._prose_streak = self._turn_counter = self._task_counter = 0
         self._current_pointer, self._prefetched_frame, self._need_full_frame = None, None, True
+
+    def reset(self) -> None:
+        """Clear local history and rotate Basalt's session ID."""
+        self._idle_memory.reset()
+        self._primer.reset()
+        self.history.clear()
+        self.inference.new_session()
+        self._clear_counters()
+        emit_reset(self._hooks)
 
     async def _stream_and_execute(
         self,
@@ -166,39 +175,22 @@ class AgentSession:
                 if aborted:
                     break
                 if chunk is not None:
-                    st.error = await self._execute_chunk(reader, chunk, st, tr, hud)
+                    env = ChunkExecEnv(
+                        self.desktop,
+                        self._input,
+                        self._pacer,
+                        self._cancel_event,
+                        self.box,
+                        self._current_pointer,
+                        self._last_frame_changed,
+                        self._clock_ms,
+                    )
+                    st.error = await execute_ril_chunk(env, reader, chunk, st, tr, hud)
+                    self._current_pointer = env.pointer
         finally:
             await tp.close_async_stream(stream)
         st.normalized = st.normalized or st.raw_text.strip()
         return st.normalized, st.to_metrics(self._turn_counter, self._clock_ms() - t0), st
-
-    async def _execute_chunk(
-        self, reader: RilReader, chunk: str, st: StreamState, trace: TurnTrace, hud: TurnHudTracker
-    ) -> str | None:
-        if st.error is not None or self._cancel_event.is_set():
-            return st.error
-        for step in reader.feed(chunk):
-            if self._cancel_event.is_set():
-                return st.error
-            if isinstance(step, RilEvent) and step.name == "note":
-                st.note = step.args[0][:160].strip() if step.args else st.note
-                continue
-            problem = tp.validate_runtime_step(step, self.box, self._current_pointer)
-            if problem is not None:
-                return problem
-            trace.marks.setdefault("action_parsed", mono_ns())
-            self._current_pointer = hud.on_step(step, chunk, self._current_pointer, self.box)
-            await self._pacer.pace_before_execute(
-                step, self._cancel_event, frame_changed=self._last_frame_changed
-            )
-            if self._cancel_event.is_set():
-                return st.error
-            record_exec_telemetry(await self._input.run(self.desktop.execute, step), trace, st)
-            self._pacer.record_step(step)
-            if isinstance(step, RilEvent):
-                st.last_event = step
-                self._input.observe_event(step)
-        return None
 
     def _commit_turn(self, turn: Any, metrics: TurnMetrics) -> None:
         self._last_error, self._need_full_frame = metrics.error, False
@@ -211,21 +203,14 @@ class AgentSession:
         self, frame: CapturedFrame, pending_text: str, task: str
     ) -> tuple[float, str, str | None, int, list[dict[str, Any]]]:
         self._current_pointer, now_ms = frame.pointer, self._clock_ms()
-        st = StampState(now_ms, self._last_action_ms, self._input.held, self._last_error)
-        stamp, img = tp.build_turn_stamp(frame, st), (frame.path if frame.changed else None)
-        collapsed = self.history.maybe_compact(
-            pending_image=img is not None,
-            pending_text=pending_text,
-            pending_stamp=stamp,
-            pending_image_tokens=frame.image_tokens,
+        stamp = tp.build_turn_stamp(
+            frame, StampState(now_ms, self._last_action_ms, self._input.held, self._last_error)
         )
+        img, collapsed, msgs = tp.build_turn_request(frame, pending_text, stamp, self.history)
         self._turn_counter += 1
         emit_turn_start(self._hooks, self._turn_counter, task, lang=self.config.language)
         if img is not None and self._hooks.on_frame is not None:
             self._hooks.on_frame(self._turn_counter, img)
-        msgs = self.history.build_messages(
-            pending_image=img, pending_text=pending_text, pending_stamp=stamp
-        )
         return now_ms, stamp, img, collapsed, msgs
 
     async def _run_single_turn(
@@ -246,11 +231,11 @@ class AgentSession:
             self._last_frame_changed = frame.changed
             opts = tp.build_request_options(self.config, self._grammar)
             reply, raw_m, st = await self._stream_and_execute(msgs, opts, now_ms, trace, timeout_s)
-            metrics = replace(raw_m, frame_changed=frame.changed, collapsed_images=collapsed)
-            if self._cancel_event.is_set() and not (st.executed_steps or metrics.finish_reason):
+            self._last_exec_done_ms = st.action_done_ms
+            if self._cancel_event.is_set() and not (st.executed_steps or raw_m.finish_reason):
                 self._turn_counter -= 1
                 return None
-            reply, metrics = tp.finalize_reply(reply, st, metrics)
+            reply, metrics = tp.finish_turn_metrics(raw_m, frame, st, collapsed, reply)
             meta = tp.TurnMeta(pending_text, stamp, self._cancel_event.is_set(), self._task_counter)
             self._commit_turn(tp.build_history_turn(frame, st, metrics, meta), metrics)
             gc_stats = self._gc.end_turn()
@@ -272,18 +257,24 @@ class AgentSession:
         return res
 
     async def close(self) -> None:
-        """Cancel and await any background idle compaction or rebake work."""
+        """Cancel and await any background idle compaction, rebake, or voice prime work."""
         await self._idle_memory.cancel_and_wait()
+        await self._primer.cancel_and_wait()
 
     async def run_task(
         self, task: str, *, timeout_s: float = 300.0, max_turns: int = 100
     ) -> SessionResult:
         """Execute a user task while preserving conversation history and Basalt KV cache."""
+        self._task_active = True
         self._idle_memory.set_task_active(True)
         try:
             await self._idle_memory.cancel_and_wait()
-            result = await self._run_task_loop(task, timeout_s=timeout_s, max_turns=max_turns)
+            primed = await self._primer.take_primed_frame()
+            result = await self._run_task_loop(
+                task, timeout_s=timeout_s, max_turns=max_turns, primed=primed
+            )
         finally:
+            self._task_active = False
             self._idle_memory.set_task_active(False)
         self._idle_memory.schedule_after_task(result.status)
         return result
@@ -300,12 +291,9 @@ class AgentSession:
             res = acc.to_result(done[0], done[1])
             emit_task_result(self._hooks, res)
             return res
-        if self.history.needs_emergency_rebake():
-            await self._idle_memory.run_emergency_rebake(cancel_event=self._cancel_event)
-            if self._cancel_event.is_set():
-                return await self._release_and_emit(acc, "interrupted", release=False)
-        elif self.history.needs_hard_rebake():
-            self._idle_memory.mark_rebake_needed()
+        await self._idle_memory.check_post_turn_rebake(self._cancel_event)
+        if self._cancel_event.is_set():
+            return await self._release_and_emit(acc, "interrupted", release=False)
         return None
 
     async def _step_task(
@@ -328,20 +316,33 @@ class AgentSession:
         acc.add(metrics, tr_dict, ds_rec)
         return await self._post_turn_outcome(reply, last_ev, acc), reply, last_ev
 
-    async def _run_task_loop(self, task: str, *, timeout_s: float, max_turns: int) -> SessionResult:
+    async def _run_task_loop(
+        self, task: str, *, timeout_s: float, max_turns: int, primed: CapturedFrame | None = None
+    ) -> SessionResult:
         self._task_counter += 1
         self._cancel_event.clear()
         self._interrupt_reason, pending_text, acc = None, task.strip(), TaskAccumulator.empty()
         self._drop_prefetched()
+        self._prefetched_frame = primed
         deadline_ms, clean_task = self._clock_ms() + timeout_s * 1000.0, pending_text
         emit_task_start(self._hooks, clean_task, lang=self.config.language)
         for _ in range(max_turns):
+            self._last_exec_done_ms = None
             res, reply, last_ev = await self._step_task(pending_text, clean_task, deadline_ms, acc)
             if res is not None:
                 return res
             pending_text = ""
-            plan = self._pacer.plan_settle(last_ev, reply)
+            plan = adjust_plan_for_elapsed(
+                self._pacer.plan_settle(last_ev, reply),
+                0.0
+                if self._last_exec_done_ms is None
+                else self._clock_ms() - self._last_exec_done_ms,
+            )
             self._prefetched_frame = await settle_desktop(
-                self.desktop, self._cancel_event, plan, clock_ms=self._clock_ms
+                self.desktop,
+                self._cancel_event,
+                plan,
+                clock_ms=self._clock_ms,
+                focus=extract_focus_point(last_ev, self._current_pointer),
             )
         return await self._release_and_emit(acc, "max_turns", f"reached max_turns={max_turns}")

@@ -81,8 +81,16 @@ class DesktopBridgeAdapter:
             cap_trace["spans"].extend(remote.get("spans", []))
             cap_trace["marks"].update(remote.get("marks", {}))
         raw_path = data.get("path")
+        raw_thumb = data.get("thumb_path")
+        raw_roi = data.get("roi_changed")
         img_tokens = max(1, round(box.canvas_w / QWEN4_VIT_FACTOR)) * max(
             1, round(box.canvas_h / QWEN4_VIT_FACTOR)
+        )
+        tw, th = self._config.thumb_w, self._config.thumb_h
+        thumb_tokens = (
+            max(1, round(tw / QWEN4_VIT_FACTOR)) * max(1, round(th / QWEN4_VIT_FACTOR))
+            if tw > 0 and th > 0
+            else 144
         )
         return CapturedFrame(
             path=str(raw_path) if changed and raw_path is not None else None,
@@ -93,10 +101,19 @@ class DesktopBridgeAdapter:
             box=box,
             trace=cap_trace,
             image_tokens=img_tokens,
+            thumb_path=str(raw_thumb) if changed and raw_thumb is not None else None,
+            thumb_tokens=thumb_tokens,
+            roi_changed=bool(raw_roi) if raw_roi is not None else None,
         )
 
     def capture(
-        self, *, force: bool = False, probe_only: bool = False, encode_cached: bool = False
+        self,
+        *,
+        force: bool = False,
+        probe_only: bool = False,
+        encode_cached: bool = False,
+        focus: tuple[int, int] | None = None,
+        focus_radius: int = 16,
     ) -> CapturedFrame:
         """Capture the target monitor into a 24-bit BGR BMP (or probe/encode-cached)."""
         monitor, box = self._ensure_geometry()
@@ -114,6 +131,13 @@ class DesktopBridgeAdapter:
             payload["probe_only"] = True
         if encode_cached:
             payload["encode_cached"] = True
+        if not probe_only and self._config.thumb_w > 0 and self._config.thumb_h > 0:
+            payload["thumb_w"] = self._config.thumb_w
+            payload["thumb_h"] = self._config.thumb_h
+        if focus is not None:
+            pt = model_to_logical(focus[0], focus[1], monitor, box)
+            payload["focus"] = [pt.x, pt.y]
+            payload["focus_radius"] = focus_radius
         return self._decode_capture(self._transport.request(payload), t0, mono_ns())
 
     def _map_point(self, args: tuple[str, ...], start: int) -> tuple[int, int] | None:

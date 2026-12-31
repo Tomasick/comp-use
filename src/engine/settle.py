@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Protocol
 
 from adapters.desktop.types import CapturedFrame
-from core.types import HarnessConfig
+from core.types import HarnessConfig, RilEvent
 from engine.pacer import PacingProfile, SettlePlan, cancellable_sleep
 from engine.ports import DesktopPort
 
@@ -23,10 +24,49 @@ def compute_settle_plan(reply: str, config: HarnessConfig) -> SettlePlan:
     return PacingProfile.from_config(config).plan_settle(None, reply)
 
 
+def adjust_plan_for_elapsed(plan: SettlePlan, elapsed_ms: float) -> SettlePlan:
+    """Subtract time already spent draining SSE `[DONE]` from `initial_ms` and `max_wait_ms`."""
+    spent = max(0, int(elapsed_ms))
+    if spent <= 0:
+        return plan
+    return replace(
+        plan,
+        initial_ms=max(0, plan.initial_ms - spent),
+        max_wait_ms=max(0, plan.max_wait_ms - spent),
+    )
+
+
+def _parse_int_pair(args: tuple[str, ...], start: int) -> tuple[int, int] | None:
+    if len(args) < start + 2:
+        return None
+    try:
+        return round(float(args[start])), round(float(args[start + 1]))
+    except ValueError:
+        return None
+
+
+def extract_focus_point(
+    last_event: RilEvent | None, pointer: tuple[int, int] | None
+) -> tuple[int, int] | None:
+    """Return the model-space `(x, y)` focal point of `last_event` for ROI dirty-patch probing."""
+    if last_event is None:
+        return None
+    name = last_event.name
+    if name in ("click", "right", "middle", "double", "triple", "move"):
+        return _parse_int_pair(last_event.args, 0) or pointer
+    if name == "scroll":
+        return _parse_int_pair(last_event.args, 1) or pointer
+    if name == "drag":
+        return _parse_int_pair(last_event.args, 2) or pointer
+    return None
+
+
 __all__ = [
     "SettlePlan",
+    "adjust_plan_for_elapsed",
     "cancellable_sleep",
     "compute_settle_plan",
+    "extract_focus_point",
     "settle_desktop",
     "wait_for_settled_frame",
 ]
@@ -69,6 +109,8 @@ async def _poll_first_change[TFrame: _FrameLike](
     while not cancel_event.is_set():
         frame = await asyncio.to_thread(probe_fn)
         if frame.changed:
+            if getattr(frame, "roi_changed", None) is True:
+                return await _finish_settled(frame, encode_cached_fn, cancel_event)
             settled = await _debounce_frame(frame, probe_fn, cancel_event, plan.debounce_ms)
             return await _finish_settled(settled, encode_cached_fn, cancel_event)
         remaining = int(deadline - now())
@@ -133,13 +175,14 @@ async def settle_desktop(
     plan: SettlePlan,
     *,
     clock_ms: Callable[[], float] | None = None,
+    focus: tuple[int, int] | None = None,
 ) -> CapturedFrame | None:
-    """Settle a `DesktopPort` using probe-only hashing and a single cached BMP encode."""
+    """Settle a `DesktopPort` using probe-only hashing (with optional ROI) and cached encode."""
     return await wait_for_settled_frame(
         desktop.capture,
         cancel_event,
         plan,
-        probe_fn=lambda: desktop.capture(probe_only=True),
+        probe_fn=lambda: desktop.capture(probe_only=True, focus=focus),
         encode_cached_fn=lambda: desktop.capture(encode_cached=True),
         clock_ms=clock_ms,
     )

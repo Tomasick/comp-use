@@ -63,13 +63,16 @@ def create_desktop_backend(
         transport: StartableBridge = TcpBridgeClient(
             double_esc_ms=cfg.double_esc_ms,
             mouse_override=cfg.mouse_override,
+            click_mode=cfg.windows_click_mode,
         )
         profile = WINDOWS_PROFILE
     else:
-        transport = UnixBridgeClient(
+        unix_transport = UnixBridgeClient(
             double_esc_ms=cfg.double_esc_ms,
             mouse_override=cfg.mouse_override,
         )
+        unix_transport.cursor_park = cfg.cursor_park
+        transport = unix_transport
         profile = HYPRLAND_PROFILE
     adapter = DesktopBridgeAdapter(transport, monitor_name=monitor_name, config=cfg)
     return DesktopBackend(name=name, transport=transport, adapter=adapter, profile=profile)

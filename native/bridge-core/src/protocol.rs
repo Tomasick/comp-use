@@ -23,6 +23,14 @@ pub enum Request {
         probe_only: bool,
         #[serde(default)]
         encode_cached: bool,
+        #[serde(default)]
+        thumb_w: Option<u32>,
+        #[serde(default)]
+        thumb_h: Option<u32>,
+        #[serde(default)]
+        focus: Option<[i32; 2]>,
+        #[serde(default)]
+        focus_radius: Option<u32>,
     },
     Move {
         x: i32,
@@ -191,7 +199,31 @@ mod tests {
         .unwrap();
         assert!(matches!(
             cap,
-            Request::Capture { force: false, probe_only: false, encode_cached: false, .. }
+            Request::Capture {
+                force: false,
+                probe_only: false,
+                encode_cached: false,
+                thumb_w: None,
+                thumb_h: None,
+                focus: None,
+                focus_radius: None,
+                ..
+            }
+        ));
+
+        let cap_ext: Request = serde_json::from_str(
+            r#"{"cmd":"capture","monitor":"DP-1","canvas_w":1536,"canvas_h":864,"active_h":864,"thumb_w":512,"thumb_h":288,"focus":[100,200],"focus_radius":24}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            cap_ext,
+            Request::Capture {
+                thumb_w: Some(512),
+                thumb_h: Some(288),
+                focus: Some([100, 200]),
+                focus_radius: Some(24),
+                ..
+            }
         ));
 
         let typed: Request =

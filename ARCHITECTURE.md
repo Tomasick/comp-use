@@ -100,15 +100,17 @@ flowchart LR
 ### Слой 2 — `src/engine/`
 | Файл | Назначение |
 | --- | --- |
-| `history_models.py` | `HistoryTurn`, `HistoryBudget` (`for_context()`), `SHM_RING_LIMIT = 96`, оценщики токенов |
+| `history_models.py` | `HistoryTurn` (`image_tier`: `full` / `thumb` / `collapsed`), `HistoryBudget` (`for_context()`), `SHM_RING_LIMIT = 96`, оценщики токенов |
+| `history_compact.py` | Чистая 3-уровневая компакция (`full -> thumb 512x288 (144 tok) -> collapsed`), чистка `<think>` и эвикция |
 | `history.py` | `ConversationHistory` (append-only префикс, 3-ступенчатый эпохальный компакт с гистерезисом) |
+| `voice_prime.py` | `VoiceScreenPrimer` — спекулятивный захват и прогрев `media-cache`/KV (`max_tokens=1`) на `VAD speech_start` в idle |
 | `reasoning.py` | `BASALT_WRAP_UP`, `strip_wrap_up()`, Cyrillic-aware `estimate_tokens()`, `compress_reasoning()`, `prepare_turn_reasoning()` |
 | `ports.py` | `DesktopPort`, `InferencePort`, `SessionHooks`, `TurnMetrics`, `TurnArtifactContext`, `TaskAccumulator`, `StreamState` |
 | `input_guard.py` | `BridgeInputGuard` — безопасный `release_all()` при interrupt, `timeout`, `max_turns` |
 | `gc_tracker.py` | `GcPauseTracker` — трекинг пауз `gc.callbacks` внутри `TurnTrace` |
 | `hud_format.py` | Русские подписи `describe_step()`, `extract_step_cursor()`, `extract_scroll_dir()`, `extract_message_prefix()` |
 | `hud_emit.py` | `TurnHudTracker` с нормализацией `LetterboxSpec` в `0..1000` и неблокирующие эмиттеры |
-| `settle.py` | `cancellable_sleep()`, `wait_for_settled_frame()` (двухрежимный polling: `first_change` и `stabilize` для `scroll!`/`drag!`) |
+| `settle.py` | `cancellable_sleep()`, `adjust_plan_for_elapsed()`, `extract_focus_point()`, `wait_for_settled_frame()` (двухрежимный polling: `first_change` с ROI fast-wakeup и `stabilize` для `scroll!`/`drag!`) |
 | `pacer.py` | Единый `PacingProfile` + `ActionPacer` (`min_press_gap_ms=90`, анти-дубль `repeat_cooldown_ms=450`, матрица `SettlePlan`: `first_change` для кликов/клавиш/move/type, `stabilize` для `scroll!`/`drag!`) |
 | `memory_rebake.py` | `IdleMemoryManager` — VAD- и task-aware Level-2 warmup (`12 s`), двухветочный Level-3 ребейк (3A idle `60 s` / 3B hard debounce `4 s`, 2 свёрнутых хода хвоста, `DISTILL_MAX_TOKENS = 2048`) и аварийный клапан на 70% окна |
 | `turn_prep.py` | `StampState`, `validate_runtime_step()`, `build_turn_stamp()`, `build_history_turn()`, `record_stream_delta()`, `resolve_completion()`, `maybe_abort_loop()` |
@@ -213,6 +215,5 @@ flowchart LR
 - **Windows HUD (`native/hud-overlay/src/platform/windows.rs`):** top-down 32-bit DIB (`biHeight = -h`), `UpdateLayeredWindow` (`AC_SRC_ALPHA`), `WDA_EXCLUDEFROMCAPTURE`, `WM_NCHITTEST` click-through, `WM_MOUSEACTIVATE -> MA_NOACTIVATE`, `%APPDATA%\comp-use\hud.json`.
 
 ## Roadmap и известные ограничения
-1. **Возврат курсора в `wayland-bridge`:** `restore_user_cursor()` возвращает пользовательскую мышь через `2 мс` после клика, что может мешать hover-чувствительным приложениям вроде Blender (хоткеи в 3D Viewport, контекстные меню ПКМ и выделение).
-2. **Разбивка крупных модулей (`WARN > 280`):** при дальнейшем росте разбить модули, близкие к лимиту `350` строк (`src/engine/session.py`, `src/engine/history.py`, `src/core/memory.py`).
-3. **Лёгкий просмотрщик прогонов:** при желании добавить генератор HTML-отчёта по `runs/<run>/turns.jsonl`.
+1. **Разбивка крупных модулей (`WARN > 280`):** при дальнейшем росте разбить модули, близкие к лимиту `350` строк (`src/engine/session.py`, `src/engine/history.py`, `src/core/memory.py`).
+2. **Лёгкий просмотрщик прогонов:** при желании добавить генератор HTML-отчёта по `runs/<run>/turns.jsonl`.

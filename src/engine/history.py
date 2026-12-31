@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import replace
 from typing import Any
 
 from core.memory import (
@@ -12,8 +11,17 @@ from core.memory import (
     assemble_system_prompt,
     render_session_memory,
 )
+from engine.history_compact import (
+    clear_old_reasoning,
+    collapse_excess_thumbs,
+    collapse_thumbs_for_budget,
+    count_live_full_images,
+    count_thumb_images,
+    downgrade_full_images,
+    evict_turns_for_budget,
+    live_image_tokens,
+)
 from engine.history_models import (
-    COLLAPSED_TOKENS,
     DEFAULT_IMAGE_TOKENS,
     SYSTEM_OVERHEAD,
     HistoryBudget,
@@ -21,10 +29,10 @@ from engine.history_models import (
     estimate_pending_tokens,
     estimate_record_tokens,
     estimate_turn_tokens,
-    evict_turn_to_record,
     fold_reasoning_shadow,
     fold_turns_shadow,
     format_user_message,
+    resolve_turn_image,
     turns_to_records,
 )
 from engine.reasoning import estimate_tokens
@@ -76,7 +84,10 @@ class ConversationHistory:
         self.completed_tasks_since_rebake += 1
 
     def live_image_count(self) -> int:
-        return sum(1 for t in self.turns if t.image_path is not None and not t.collapsed)
+        return count_live_full_images(self.turns)
+
+    def thumb_image_count(self) -> int:
+        return count_thumb_images(self.turns)
 
     def has_unfolded_reasoning(self) -> bool:
         """Return True if any turn still carries raw `<think>` text."""
@@ -179,6 +190,15 @@ class ConversationHistory:
     def _current_tokens(self) -> int:
         return self._known_tokens if self._known_tokens is not None else self.estimated_tokens()
 
+    def _apply_image_and_reasoning_compaction(self, effective_keep: int) -> tuple[int, bool]:
+        downgraded, saved_full = downgrade_full_images(self.turns, effective_keep)
+        collapsed_th, saved_th = collapse_excess_thumbs(self.turns, self.budget.max_thumb_images)
+        cleared, saved_rsn = clear_old_reasoning(self.turns, self.budget.keep_full_reasoning_turns)
+        saved_total = saved_full + saved_th + saved_rsn
+        if self._known_tokens is not None and saved_total > 0:
+            self._known_tokens = max(0, self._known_tokens - saved_total)
+        return downgraded + collapsed_th, (downgraded > 0 or collapsed_th > 0 or cleared > 0)
+
     def maybe_compact(
         self,
         *,
@@ -187,14 +207,16 @@ class ConversationHistory:
         pending_stamp: str = "",
         pending_image_tokens: int = DEFAULT_IMAGE_TOKENS,
     ) -> int:
-        """Level-1 synchronized epochal compaction: collapse images and wipe old `<think>`."""
+        """Level-1 epochal compaction: `full -> thumb -> collapsed` and clear old `<think>`."""
         soft_limit = self.budget.soft_limit
         min_runway = min(7 * DEFAULT_IMAGE_TOKENS, max(DEFAULT_IMAGE_TOKENS, soft_limit // 2))
         pending_tokens = estimate_pending_tokens(
             pending_image, pending_text, pending_stamp, pending_image_tokens
         )
-        if self.live_image_count() < self.budget.max_live_images and (
-            self._current_tokens() + pending_tokens <= soft_limit
+        if (
+            self.live_image_count() < self.budget.max_live_images
+            and self.thumb_image_count() <= self.budget.max_thumb_images
+            and self._current_tokens() + pending_tokens <= soft_limit
         ):
             return 0
 
@@ -203,9 +225,15 @@ class ConversationHistory:
             if pending_image
             else max(1, self.budget.keep_recent_images)
         )
-        collapsed = self._collapse_oldest_images(effective_keep)
-        cleared = self._clear_old_reasoning(self.budget.keep_full_reasoning_turns)
-        changed = collapsed > 0 or cleared > 0
+        collapsed, changed = self._apply_image_and_reasoning_compaction(effective_keep)
+        if not self._has_compaction_headroom(pending_tokens, soft_limit, min_runway):
+            excess = (self._current_tokens() + pending_tokens) - (soft_limit - min_runway)
+            dropped_th, saved_th = collapse_thumbs_for_budget(self.turns, excess)
+            if dropped_th > 0:
+                collapsed += dropped_th
+                changed = True
+                if self._known_tokens is not None:
+                    self._known_tokens = max(0, self._known_tokens - saved_th)
         if not self._has_compaction_headroom(pending_tokens, soft_limit, min_runway):
             evicted = self._evict_for_budget(pending_tokens, soft_limit, min_runway, effective_keep)
             changed = evicted or changed
@@ -214,9 +242,7 @@ class ConversationHistory:
         return collapsed
 
     def _live_image_tokens(self) -> int:
-        return sum(
-            t.image_tokens for t in self.turns if t.image_path is not None and not t.collapsed
-        )
+        return live_image_tokens(self.turns)
 
     def _has_compaction_headroom(
         self, pending_tokens: int, soft_limit: int, min_runway: int
@@ -228,70 +254,24 @@ class ConversationHistory:
             and self._current_tokens() + pending_tokens <= soft_limit - min_runway
         )
 
-    def _collapse_oldest_images(self, keep_recent: int) -> int:
-        live_indices = [
-            i for i, t in enumerate(self.turns) if t.image_path is not None and not t.collapsed
-        ]
-        drop_count = len(live_indices) - keep_recent
-        if drop_count <= 0:
-            return 0
-        saved_tokens = 0
-        for idx in live_indices[:drop_count]:
-            saved_tokens += max(0, self.turns[idx].image_tokens - COLLAPSED_TOKENS)
-            self.turns[idx] = replace(self.turns[idx], collapsed=True)
-        if self._known_tokens is not None:
-            self._known_tokens = max(0, self._known_tokens - saved_tokens)
-        return drop_count
-
-    def _clear_old_reasoning(self, keep_recent: int) -> int:
-        cutoff = max(0, len(self.turns) - keep_recent)
-        saved_tokens = cleared_count = 0
-        for idx in range(cutoff):
-            turn = self.turns[idx]
-            if not turn.reasoning:
-                continue
-            old_tok = (
-                turn.reasoning_tokens
-                if turn.reasoning_tokens > 0
-                else estimate_tokens(turn.reasoning)
-            )
-            self.turns[idx] = replace(turn, reasoning="", reasoning_tokens=0)
-            saved_tokens += max(0, old_tok)
-            cleared_count += 1
-        if self._known_tokens is not None and saved_tokens > 0:
-            self._known_tokens = max(0, self._known_tokens - saved_tokens)
-        return cleared_count
-
     def _evict_for_budget(
         self, pending_tokens: int, soft_limit: int, min_runway: int, keep_images: int
     ) -> bool:
         sys_tok = self._system_tokens()
+        img_tok = self._live_image_tokens()
         turns_target = min(
-            self.budget.target_low_tokens + self._live_image_tokens(),
-            self.budget.max_archive_text_tokens + self._live_image_tokens(),
+            self.budget.target_low_tokens + img_tok,
+            self.budget.max_archive_text_tokens + img_tok,
             max(0, soft_limit - min_runway - pending_tokens - sys_tok),
         )
         turns_hard = min(
-            self.budget.max_archive_text_tokens + self._live_image_tokens(),
+            self.budget.max_archive_text_tokens + img_tok,
             max(0, soft_limit - pending_tokens - sys_tok),
         )
         floor = max(self.budget.keep_full_reasoning_turns, keep_images)
-        removed = False
-        idx = 0
-        while self._turns_tokens() > turns_target and len(self.turns) > floor:
-            if idx >= len(self.turns) - floor:
-                break
-            if self.turns[idx].user_text:
-                idx += 1
-                continue
-            self.pending_distill.append(evict_turn_to_record(self.turns, idx))
-            del self.turns[idx]
-            removed = True
-        while self._turns_tokens() > turns_hard and len(self.turns) > floor:
-            drop_idx = 1 if self.turns[0].user_text and len(self.turns) > floor + 1 else 0
-            self.pending_distill.append(evict_turn_to_record(self.turns, drop_idx))
-            del self.turns[drop_idx]
-            removed = True
+        removed = evict_turns_for_budget(
+            self.turns, self.pending_distill, turns_target, turns_hard, floor
+        )
         if removed:
             self._known_tokens = None
         return removed
@@ -308,9 +288,8 @@ class ConversationHistory:
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         for turn in turns:
-            messages.append(
-                format_user_message(turn.image_path, turn.collapsed, turn.user_text, turn.stamp)
-            )
+            img_url, is_collapsed = resolve_turn_image(turn)
+            messages.append(format_user_message(img_url, is_collapsed, turn.user_text, turn.stamp))
             if turn.reply:
                 msg: dict[str, Any] = {"role": "assistant", "content": turn.reply}
                 if turn.reasoning:

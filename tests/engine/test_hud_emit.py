@@ -33,9 +33,15 @@ class _FakeDesktop:
         return (self.monitor, self.box)
 
     def capture(
-        self, *, force: bool = False, probe_only: bool = False, encode_cached: bool = False
+        self,
+        *,
+        force: bool = False,
+        probe_only: bool = False,
+        encode_cached: bool = False,
+        focus: tuple[int, int] | None = None,
+        focus_radius: int = 16,
     ) -> CapturedFrame:
-        del force, probe_only, encode_cached
+        del force, probe_only, encode_cached, focus, focus_radius
         return CapturedFrame(
             path="fake.bmp",
             changed=True,
@@ -87,9 +93,15 @@ class _CursorDesktop(_FakeDesktop):
         self.pointer: tuple[int, int] | None = None
 
     def capture(
-        self, *, force: bool = False, probe_only: bool = False, encode_cached: bool = False
+        self,
+        *,
+        force: bool = False,
+        probe_only: bool = False,
+        encode_cached: bool = False,
+        focus: tuple[int, int] | None = None,
+        focus_radius: int = 16,
     ) -> CapturedFrame:
-        del force, probe_only, encode_cached
+        del force, probe_only, encode_cached, focus, focus_radius
         return CapturedFrame("fake.bmp", True, 5.0, self.pointer, self.monitor, self.box)
 
     def execute(self, step: RilStep, *, typing_delay_ms: int = 0) -> ExecResult:

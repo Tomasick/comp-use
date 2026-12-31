@@ -101,6 +101,19 @@ idle_debounce_s = 4.0
 task_tail_warmup_s = 12.0
 rebake_idle_s = 60.0
 
+# History thumbnail dimensions (512x288 = 144 ViT tokens, 0 disables thumbnails).
+thumb_w = 512
+thumb_h = 288
+
+# Pre-warm Basalt media/KV cache when VAD detects speech start while idle.
+voice_prime = true
+
+# Wayland cursor parking policy: "task" (keep cursor during task, restore on finish) | "action" (restore after every click).
+cursor_park = "task"
+
+# Windows single left-click injection mode: "mouse" (SendInput) | "pen" (InjectSyntheticPointerInput hook).
+windows_click_mode = "mouse"
+
 [hud]
 # Start the local WebSocket server (`ws://127.0.0.1:<port>/ws`) for the overlay HUD.
 enabled = false

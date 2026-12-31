@@ -28,9 +28,15 @@ class FakeDesktop:
         return self.monitor, self.box
 
     def capture(
-        self, *, force: bool = False, probe_only: bool = False, encode_cached: bool = False
+        self,
+        *,
+        force: bool = False,
+        probe_only: bool = False,
+        encode_cached: bool = False,
+        focus: tuple[int, int] | None = None,
+        focus_radius: int = 16,
     ) -> CapturedFrame:
-        del force, probe_only, encode_cached
+        del force, probe_only, encode_cached, focus, focus_radius
         self.capture_count += 1
         p = f"frame_{self.capture_count}.bmp"
         return CapturedFrame(p, True, 4.0, (640, 360), self.monitor, self.box, image_tokens=880)

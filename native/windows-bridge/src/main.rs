@@ -31,13 +31,14 @@ mod app {
     use crate::failsafe;
     use crate::keyboard::KeyboardController;
     use crate::monitors;
-    use crate::pointer::PointerController;
+    use crate::pointer::{ClickMode, PointerController};
 
     struct Config {
         port: u16,
         frame_dir: PathBuf,
         double_esc_ms: u64,
         mouse_override: bool,
+        click_mode: ClickMode,
     }
 
     fn parse_args() -> Config {
@@ -46,6 +47,7 @@ mod app {
             frame_dir: env::temp_dir().join(format!("comp-use-bridge-{}", process::id())),
             double_esc_ms: 450,
             mouse_override: false,
+            click_mode: ClickMode::Mouse,
         };
         let mut iter = env::args().skip(1);
         while let Some(arg) = iter.next() {
@@ -67,6 +69,11 @@ mod app {
                 }
                 "--mouse-override" => cfg.mouse_override = true,
                 "--no-mouse-override" => cfg.mouse_override = false,
+                "--click-mode" => {
+                    if let Some(m) = iter.next() {
+                        cfg.click_mode = if m == "pen" { ClickMode::Pen } else { ClickMode::Mouse };
+                    }
+                }
                 _ => {}
             }
         }
@@ -135,13 +142,34 @@ mod app {
                 Ok(mons) => Response::ok(json!({ "monitors": mons })),
                 Err(e) => Response::err(e),
             },
-            Request::Capture { monitor, canvas_w, canvas_h, active_w, active_h, force, probe_only, encode_cached } => {
+            Request::Capture {
+                monitor,
+                canvas_w,
+                canvas_h,
+                active_w,
+                active_h,
+                force,
+                probe_only,
+                encode_cached,
+                thumb_w,
+                thumb_h,
+                focus,
+                focus_radius,
+            } => {
                 let res = (|| {
                     let meta_s = mono_ns();
                     let mon = find_monitor(monitor.as_deref())?;
                     let cursor = pointer.agent_pos();
                     let meta_dur = (mono_ns() - meta_s).max(0);
-                    let mode = CaptureMode { force, probe_only, encode_cached };
+                    let thumb_dims = thumb_w.zip(thumb_h).filter(|&(w, h)| w > 0 && h > 0);
+                    let mode = CaptureMode {
+                        force,
+                        probe_only,
+                        encode_cached,
+                        thumb_dims,
+                        focus: focus.map(|[x, y]| (x, y)),
+                        focus_radius: focus_radius.unwrap_or(16),
+                    };
                     let out = capturer.capture(&mon, (canvas_w, canvas_h, active_w.unwrap_or(canvas_w), active_h), mode, cursor)?;
                     let mut spans = vec![SpanRecord { name: "cap_meta", proc: "bridge", start_ns: meta_s, dur_ns: meta_dur, meta: None }];
                     if out.grab_start_ns > 0 {
@@ -156,7 +184,9 @@ mod app {
                     Ok::<_, String>(json!({
                         "monitor": mon.name,
                         "path": out.path,
+                        "thumb_path": out.thumb_path,
                         "changed": out.changed,
+                        "roi_changed": out.roi_changed,
                         "taken_ms": out.taken_ms,
                         "content_w": out.content_w,
                         "content_h": out.content_h,
@@ -177,7 +207,8 @@ mod app {
             }
             Request::Click { x, y, button, count, held } => {
                 let s = mono_ns();
-                match keyboard.with_held_mods(&held, || pointer.click(x.zip(y), button, count, abort_reason)) {
+                let held_empty = held.is_empty();
+                match keyboard.with_held_mods(&held, || pointer.click(x.zip(y), button, count, held_empty, abort_reason)) {
                     Ok(()) => input_ok(bridge_in, s, json!({"action": "click"})),
                     Err(e) => Response::err(e),
                 }
@@ -271,9 +302,11 @@ mod app {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
 
-        let ring = FrameRing::new(cfg.frame_dir).expect("create frame ring dir failed");
-        let mut capturer = Capturer::new(ring);
-        let mut pointer = PointerController::new();
+        let ring = FrameRing::new(cfg.frame_dir.clone()).expect("create frame ring dir failed");
+        let thumb_ring = FrameRing::with_prefix(cfg.frame_dir, "thumb", false)
+            .expect("create thumb ring dir failed");
+        let mut capturer = Capturer::new(ring, thumb_ring);
+        let mut pointer = PointerController::new(cfg.click_mode);
         let mut keyboard = KeyboardController::new();
         let abort_reason = Arc::new(AtomicU8::new(ABORT_NONE));
         let agent_active_until_ms = Arc::new(AtomicU64::new(0));

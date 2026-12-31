@@ -275,6 +275,13 @@ class IdleMemoryManager:
             cancel, self._history.version, _RebakePolicy(keep_recent_turns=keep_n)
         )
 
+    async def check_post_turn_rebake(self, cancel_event: asyncio.Event) -> None:
+        """Trigger emergency rebake at ~70% context or mark hard rebake at task boundary."""
+        if self._history.needs_emergency_rebake():
+            await self.run_emergency_rebake(cancel_event=cancel_event)
+        elif self._history.needs_hard_rebake():
+            self.mark_rebake_needed()
+
     def _effective_delays(self) -> tuple[float, float, float]:
         warmup_s = max(0.0, self._config.task_tail_warmup_s)
         rebake_s = max(warmup_s, self._config.rebake_idle_s)

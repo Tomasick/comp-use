@@ -17,6 +17,7 @@ def build_bridge_cmd(
     *,
     double_esc_ms: int = 450,
     mouse_override: bool = False,
+    cursor_park: str = "task",
 ) -> list[str]:
     """Build the argv list used to launch `wayland-bridge`."""
     cmd = [
@@ -25,6 +26,8 @@ def build_bridge_cmd(
         str(socket_path),
         "--double-esc-ms",
         str(double_esc_ms),
+        "--cursor-park",
+        cursor_park,
     ]
     cmd.append("--mouse-override" if mouse_override else "--no-mouse-override")
     return cmd
@@ -53,6 +56,7 @@ class UnixBridgeClient(StreamBridgeClient):
         )
         self.double_esc_ms = double_esc_ms
         self.mouse_override = mouse_override
+        self.cursor_park = "task"
 
     def start(self) -> None:
         """Spawn the daemon and open the NDJSON Unix socket."""
@@ -73,6 +77,7 @@ class UnixBridgeClient(StreamBridgeClient):
             self.socket_path,
             double_esc_ms=self.double_esc_ms,
             mouse_override=self.mouse_override,
+            cursor_park=self.cursor_park,
         )
         self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 

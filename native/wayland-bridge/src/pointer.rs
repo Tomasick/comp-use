@@ -32,6 +32,17 @@ pub fn resolve_agent_target(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorParkMode {
+    #[default]
+    Task,
+    Action,
+}
+
+pub fn should_restore_after_action(mode: CursorParkMode, skip_restore: bool) -> bool {
+    mode == CursorParkMode::Action && !skip_restore
+}
+
 pub struct PointerController {
     conn: Connection,
     vp: ZwlrVirtualPointerV1,
@@ -39,10 +50,11 @@ pub struct PointerController {
     held_button: Option<u8>,
     agent_pos: Option<(i32, i32)>,
     saved_user_pos: Option<hyprland::SavedUserCursor>,
+    park_mode: CursorParkMode,
 }
 
 impl PointerController {
-    pub fn new(conn: Connection, vp: ZwlrVirtualPointerV1) -> Self {
+    pub fn new(conn: Connection, vp: ZwlrVirtualPointerV1, park_mode: CursorParkMode) -> Self {
         Self {
             conn,
             vp,
@@ -50,6 +62,7 @@ impl PointerController {
             held_button: None,
             agent_pos: None,
             saved_user_pos: None,
+            park_mode,
         }
     }
 
@@ -81,6 +94,12 @@ impl PointerController {
         Ok(())
     }
 
+    fn ensure_user_cursor_saved(&mut self) {
+        if self.saved_user_pos.is_none() {
+            self.saved_user_pos = self.capture_user_cursor();
+        }
+    }
+
     fn restore_user_cursor(&self, saved: Option<hyprland::SavedUserCursor>, skip_restore: bool) {
         if !skip_restore {
             if let Some(s) = saved {
@@ -89,8 +108,17 @@ impl PointerController {
         }
     }
 
+    fn finish_action(&mut self, saved: Option<hyprland::SavedUserCursor>, abort: &AtomicU8) {
+        let skip = abort.load(Ordering::Acquire) == failsafe::ABORT_MOUSE_OVERRIDE;
+        if should_restore_after_action(self.park_mode, skip) {
+            thread::sleep(Duration::from_millis(2));
+            self.restore_user_cursor(saved, false);
+        }
+    }
+
     pub fn move_virtual(&mut self, x: i32, y: i32) -> Result<(), String> {
-        if self.held_button.is_some() {
+        if self.park_mode == CursorParkMode::Task || self.held_button.is_some() {
+            self.ensure_user_cursor_saved();
             return self.warp_instant(x, y);
         }
         self.agent_pos = Some((x, y));
@@ -106,9 +134,7 @@ impl PointerController {
     ) -> Result<(), String> {
         let (tx, ty) = resolve_agent_target(pos, self.agent_pos)?;
         if down {
-            if self.saved_user_pos.is_none() {
-                self.saved_user_pos = self.capture_user_cursor();
-            }
+            self.ensure_user_cursor_saved();
             self.warp_instant(tx, ty)?;
             thread::sleep(Duration::from_millis(6));
         } else if pos.is_some() || self.held_button.is_none() {
@@ -124,10 +150,12 @@ impl PointerController {
         self.vp.frame();
         self.sync_wayland();
         if !down {
-            thread::sleep(Duration::from_millis(2));
-            let saved = self.saved_user_pos.take();
             let skip = abort.load(Ordering::Acquire) == failsafe::ABORT_MOUSE_OVERRIDE;
-            self.restore_user_cursor(saved, skip);
+            if should_restore_after_action(self.park_mode, skip) {
+                thread::sleep(Duration::from_millis(2));
+                let saved = self.saved_user_pos.take();
+                self.restore_user_cursor(saved, false);
+            }
         }
         self.held_button = if down { Some(btn) } else { None };
         Ok(())
@@ -142,7 +170,10 @@ impl PointerController {
     ) -> Result<(), String> {
         let code = button_code(btn);
         let (tx, ty) = resolve_agent_target(pos, self.agent_pos)?;
-        let saved = if self.held_button.is_none() {
+        let saved = if self.park_mode == CursorParkMode::Task {
+            self.ensure_user_cursor_saved();
+            None
+        } else if self.held_button.is_none() {
             self.capture_user_cursor()
         } else {
             None
@@ -165,9 +196,7 @@ impl PointerController {
             }
         }
         self.held_button = None;
-        thread::sleep(Duration::from_millis(2));
-        let skip = abort.load(Ordering::Acquire) == failsafe::ABORT_MOUSE_OVERRIDE;
-        self.restore_user_cursor(saved, skip);
+        self.finish_action(saved, abort);
         Ok(())
     }
 
@@ -179,7 +208,10 @@ impl PointerController {
         y2: i32,
         abort: &AtomicU8,
     ) -> Result<(), String> {
-        let saved = if self.held_button.is_none() {
+        let saved = if self.park_mode == CursorParkMode::Task {
+            self.ensure_user_cursor_saved();
+            None
+        } else if self.held_button.is_none() {
             self.capture_user_cursor()
         } else {
             None
@@ -204,9 +236,7 @@ impl PointerController {
         self.vp.frame();
         self.sync_wayland();
         self.held_button = None;
-        thread::sleep(Duration::from_millis(2));
-        let skip = abort.load(Ordering::Acquire) == failsafe::ABORT_MOUSE_OVERRIDE;
-        self.restore_user_cursor(saved, skip);
+        self.finish_action(saved, abort);
         Ok(())
     }
 
@@ -218,7 +248,10 @@ impl PointerController {
     ) -> Result<(), String> {
         let clamped = delta.clamp(-10, 10);
         let (tx, ty) = resolve_agent_target(pos, self.agent_pos)?;
-        let saved = if self.held_button.is_none() {
+        let saved = if self.park_mode == CursorParkMode::Task {
+            self.ensure_user_cursor_saved();
+            None
+        } else if self.held_button.is_none() {
             self.capture_user_cursor()
         } else {
             None
@@ -239,9 +272,7 @@ impl PointerController {
             self.vp.frame();
             self.sync_wayland();
         }
-        thread::sleep(Duration::from_millis(2));
-        let skip = abort.load(Ordering::Acquire) == failsafe::ABORT_MOUSE_OVERRIDE;
-        self.restore_user_cursor(saved, skip);
+        self.finish_action(saved, abort);
         Ok(())
     }
 
@@ -267,5 +298,13 @@ mod tests {
         assert_eq!(resolve_agent_target(Some((10, 20)), Some((30, 40))).unwrap(), (10, 20));
         assert_eq!(resolve_agent_target(None, Some((30, 40))).unwrap(), (30, 40));
         assert!(resolve_agent_target(None, None).is_err());
+    }
+
+    #[test]
+    fn cursor_park_mode_controls_per_action_restore() {
+        assert!(!should_restore_after_action(CursorParkMode::Task, false));
+        assert!(!should_restore_after_action(CursorParkMode::Task, true));
+        assert!(should_restore_after_action(CursorParkMode::Action, false));
+        assert!(!should_restore_after_action(CursorParkMode::Action, true));
     }
 }

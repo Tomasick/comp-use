@@ -18,22 +18,7 @@ def _add_desktop_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     parser.add_argument("--monitor", default=cfg.monitor, help="Desktop monitor (default: focus)")
 
 
-def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
-    _add_desktop_args(parser, cfg)
-    parser.add_argument("--basalt-url", default=cfg.basalt_url)
-    parser.add_argument("--model", default=cfg.basalt_model)
-    parser.add_argument("--effort", default=cfg.effort, choices=["off", "low", "high"])
-    parser.add_argument("--temperature", type=float, default=cfg.temperature)
-    parser.add_argument("--thinking-temperature", type=float, default=cfg.thinking_temperature)
-    parser.add_argument("--frequency-penalty", type=float, default=cfg.frequency_penalty)
-    parser.add_argument("--presence-penalty", type=float, default=cfg.presence_penalty)
-    parser.add_argument("--repetition-penalty", type=float, default=cfg.repetition_penalty)
-    parser.add_argument("--penalty-last-n", type=int, default=cfg.penalty_last_n)
-    parser.add_argument("--reasoning-budget", type=int, default=cfg.reasoning_budget)
-    parser.add_argument(
-        "--no-grammar", dest="no_grammar", action="store_true", default=not cfg.use_grammar
-    )
-    parser.add_argument("--grammar", dest="no_grammar", action="store_false")
+def _add_session_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     parser.add_argument("--double-esc-ms", type=int, default=cfg.double_esc_ms)
     parser.add_argument(
         "--mouse-override",
@@ -51,8 +36,37 @@ def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     parser.add_argument("--idle-debounce-s", type=float, default=cfg.idle_debounce_s)
     parser.add_argument("--task-tail-warmup-s", type=float, default=cfg.task_tail_warmup_s)
     parser.add_argument("--rebake-idle-s", type=float, default=cfg.rebake_idle_s)
+    parser.add_argument("--no-thumbs", action="store_true", default=False)
+    parser.add_argument(
+        "--no-voice-prime",
+        dest="voice_prime",
+        action="store_false",
+        default=cfg.voice_prime,
+    )
+    parser.add_argument("--cursor-park", default=cfg.cursor_park, choices=["task", "action"])
+    parser.add_argument("--windows-click", default=cfg.windows_click_mode, choices=["mouse", "pen"])
+    parser.set_defaults(thumb_w=cfg.thumb_w, thumb_h=cfg.thumb_h)
     parser.add_argument("--timeout", type=float, default=cfg.timeout_s)
     parser.add_argument("--max-turns", type=int, default=cfg.max_turns)
+
+
+def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
+    _add_desktop_args(parser, cfg)
+    parser.add_argument("--basalt-url", default=cfg.basalt_url)
+    parser.add_argument("--model", default=cfg.basalt_model)
+    parser.add_argument("--effort", default=cfg.effort, choices=["off", "low", "high"])
+    parser.add_argument("--temperature", type=float, default=cfg.temperature)
+    parser.add_argument("--thinking-temperature", type=float, default=cfg.thinking_temperature)
+    parser.add_argument("--frequency-penalty", type=float, default=cfg.frequency_penalty)
+    parser.add_argument("--presence-penalty", type=float, default=cfg.presence_penalty)
+    parser.add_argument("--repetition-penalty", type=float, default=cfg.repetition_penalty)
+    parser.add_argument("--penalty-last-n", type=int, default=cfg.penalty_last_n)
+    parser.add_argument("--reasoning-budget", type=int, default=cfg.reasoning_budget)
+    parser.add_argument(
+        "--no-grammar", dest="no_grammar", action="store_true", default=not cfg.use_grammar
+    )
+    parser.add_argument("--grammar", dest="no_grammar", action="store_false")
+    _add_session_args(parser, cfg)
     parser.add_argument("--no-log", dest="no_log", action="store_true", default=not cfg.save_logs)
     parser.add_argument("--log", dest="no_log", action="store_false")
     parser.add_argument(
@@ -141,4 +155,9 @@ def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
         idle_debounce_s=args.idle_debounce_s,
         task_tail_warmup_s=args.task_tail_warmup_s,
         rebake_idle_s=args.rebake_idle_s,
+        thumb_w=0 if args.no_thumbs else args.thumb_w,
+        thumb_h=0 if args.no_thumbs else args.thumb_h,
+        voice_prime=args.voice_prime,
+        cursor_park=args.cursor_park,
+        windows_click_mode=args.windows_click,
     )

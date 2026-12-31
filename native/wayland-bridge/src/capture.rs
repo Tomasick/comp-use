@@ -13,8 +13,8 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 use crate::bmp::{
-    draw_cursor_hotspot, encode_letterbox_bmp, fast_frame_hash_region, resize_mode_name,
-    LetterboxParams, PixelOrder, ShmRing,
+    draw_cursor_hotspot, encode_letterbox_bmp, encode_thumb_bmp, fast_frame_hash_region,
+    fast_roi_hash, resize_mode_name, LetterboxParams, PixelOrder, ShmRing,
 };
 use crate::hyprland::HyprMonitor;
 use crate::protocol::mono_ns;
@@ -147,9 +147,40 @@ pub struct FrameState {
     pub failed: bool,
 }
 
+/// Convert a global desktop logical focus coordinate into physical monitor pixels.
+pub fn focus_to_physical(focus: (i32, i32), mon: &HyprMonitor) -> Option<(i32, i32)> {
+    let scale = mon.scale.max(1e-6);
+    let logical_w = (mon.width as f64 / scale).round().max(1.0);
+    let logical_h = (mon.height as f64 / scale).round().max(1.0);
+    let lx = focus.0 as f64 - mon.x as f64;
+    let ly = focus.1 as f64 - mon.y as f64;
+    if lx < 0.0 || lx >= logical_w || ly < 0.0 || ly >= logical_h {
+        return None;
+    }
+    Some(((lx * scale).round() as i32, (ly * scale).round() as i32))
+}
+
+fn scale_cursor_to_thumb(
+    cursor_canvas: Option<(u32, u32)>,
+    box_cfg: LetterboxParams,
+    tw: u32,
+    th: u32,
+) -> Option<(u32, u32)> {
+    let (cx, cy) = cursor_canvas?;
+    let tx = ((cx as f64 / box_cfg.canvas_w.max(1) as f64) * tw.saturating_sub(1) as f64)
+        .round()
+        .clamp(0.0, tw.saturating_sub(1) as f64) as u32;
+    let ty = ((cy as f64 / box_cfg.canvas_h.max(1) as f64) * th.saturating_sub(1) as f64)
+        .round()
+        .clamp(0.0, th.saturating_sub(1) as f64) as u32;
+    Some((tx, ty))
+}
+
 pub struct CaptureOutput {
     pub path: Option<String>,
+    pub thumb_path: Option<String>,
     pub changed: bool,
+    pub roi_changed: Option<bool>,
     pub taken_ms: f64,
     pub content_w: u32,
     pub content_h: u32,
@@ -173,6 +204,9 @@ pub struct CaptureMode {
     pub force: bool,
     pub probe_only: bool,
     pub encode_cached: bool,
+    pub thumb_dims: Option<(u32, u32)>,
+    pub focus: Option<(i32, i32)>,
+    pub focus_radius: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -206,15 +240,17 @@ pub fn frame_sig(
 
 pub struct Capturer {
     ring: ShmRing,
+    thumb_ring: ShmRing,
     buffers: HashMap<String, ShmBuffer>,
     last_hashes: HashMap<String, (u64, u32, u32, Option<(u32, u32)>)>,
     last_grabs: HashMap<String, CachedGrab>,
 }
 
 impl Capturer {
-    pub fn new(ring: ShmRing) -> Self {
+    pub fn new(ring: ShmRing, thumb_ring: ShmRing) -> Self {
         Self {
             ring,
+            thumb_ring,
             buffers: HashMap::new(),
             last_hashes: HashMap::new(),
             last_grabs: HashMap::new(),
@@ -223,6 +259,27 @@ impl Capturer {
 
     pub fn has_cached_grab(&self, monitor_name: &str) -> bool {
         self.buffers.contains_key(monitor_name) && self.last_grabs.contains_key(monitor_name)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_thumb(
+        thumb_ring: &mut ShmRing,
+        bytes: &[u8],
+        src: (u32, u32, u32),
+        order: PixelOrder,
+        y_invert: bool,
+        box_cfg: LetterboxParams,
+        cursor_canvas: Option<(u32, u32)>,
+        thumb_dims: Option<(u32, u32)>,
+    ) -> Result<Option<String>, String> {
+        let Some((tw, th)) = thumb_dims.filter(|&(w, h)| w > 0 && h > 0) else {
+            return Ok(None);
+        };
+        let thumb_cursor = scale_cursor_to_thumb(cursor_canvas, box_cfg, tw, th);
+        let thumb_bmp =
+            encode_thumb_bmp(bytes, src.0, src.1, src.2, order, y_invert, tw, th, thumb_cursor);
+        let path = thumb_ring.write(&thumb_bmp)?;
+        Ok(Some(path.to_string_lossy().into_owned()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -339,10 +396,22 @@ impl Capturer {
                     }
                     let bmp_bytes = bmp.len();
                     let path = self.ring.write(&bmp)?;
+                    let thumb_path = Self::write_thumb(
+                        &mut self.thumb_ring,
+                        shm_buf.bytes(),
+                        (cached.w, cached.h, cached.stride),
+                        cached.order,
+                        cached.y_invert,
+                        box_cfg,
+                        cursor_canvas,
+                        mode.thumb_dims,
+                    )?;
                     let encode_dur_ns = (mono_ns() - encode_start_ns).max(0);
                     return Ok(CaptureOutput {
                         path: Some(path.to_string_lossy().into_owned()),
+                        thumb_path,
                         changed: true,
+                        roi_changed: None,
                         taken_ms: t0.elapsed().as_secs_f64() * 1000.0,
                         content_w: box_cfg.content_w,
                         content_h: box_cfg.content_h,
@@ -363,6 +432,25 @@ impl Capturer {
                 }
             }
         }
+        let focus_px = if mode.probe_only {
+            mode.focus.and_then(|f| cursor_ctx.and_then(|(_, mon)| focus_to_physical(f, mon)))
+        } else {
+            None
+        };
+        let prev_roi_hash = focus_px.and_then(|(fx, fy)| {
+            let cached = self.last_grabs.get(monitor_name)?;
+            let buf = self.buffers.get(monitor_name)?;
+            Some(fast_roi_hash(
+                buf.bytes(),
+                cached.w,
+                cached.h,
+                cached.stride,
+                cached.y_invert,
+                fx,
+                fy,
+                mode.focus_radius,
+            ))
+        });
         let meta = self.grab_frame(eq, state, manager, shm, output, monitor_name, get_frame)?;
         let (w, h, stride, order, y_invert) =
             (meta.w, meta.h, meta.stride, meta.order, meta.y_invert);
@@ -381,13 +469,19 @@ impl Capturer {
         let cursor_canvas = cursor_ctx.and_then(|(pos, mon)| cursor_to_canvas(pos, mon, box_cfg));
         let sig = frame_sig(hash, w, h, cursor_canvas);
         let changed = mode.force || self.last_hashes.get(monitor_name) != Some(&sig);
+        let roi_changed = focus_px.map(|(fx, fy)| {
+            let curr = fast_roi_hash(bytes, w, h, stride, y_invert, fx, fy, mode.focus_radius);
+            prev_roi_hash.map(|prev| prev != curr).unwrap_or(changed)
+        });
         if mode.probe_only || !changed {
             if changed {
                 self.last_hashes.insert(monitor_name.to_string(), sig);
             }
             return Ok(CaptureOutput {
                 path: None,
+                thumb_path: None,
                 changed,
+                roi_changed,
                 taken_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 content_w: box_cfg.content_w,
                 content_h: box_cfg.content_h,
@@ -414,10 +508,22 @@ impl Capturer {
         }
         let bmp_bytes = bmp.len();
         let path = self.ring.write(&bmp)?;
+        let thumb_path = Self::write_thumb(
+            &mut self.thumb_ring,
+            bytes,
+            (w, h, stride),
+            order,
+            y_invert,
+            box_cfg,
+            cursor_canvas,
+            mode.thumb_dims,
+        )?;
         let encode_dur_ns = (mono_ns() - encode_start_ns).max(0);
         Ok(CaptureOutput {
             path: Some(path.to_string_lossy().into_owned()),
+            thumb_path,
             changed: true,
+            roi_changed: None,
             taken_ms: t0.elapsed().as_secs_f64() * 1000.0,
             content_w: box_cfg.content_w,
             content_h: box_cfg.content_h,
@@ -493,5 +599,24 @@ mod tests {
         // Pointer inside bottom bar (logical_h = 1152, y >= 1136) -> hash full frame.
         assert_eq!(hash_insets(Some(((2500, 1140), &mon))), (0, 0));
         assert_eq!(hash_insets(None), (0, 0));
+    }
+
+    #[test]
+    fn focus_to_physical_scales_and_bounds_checks() {
+        let mon = HyprMonitor {
+            name: "DP-1".into(),
+            width: 2560,
+            height: 1440,
+            x: 1920,
+            y: 0,
+            scale: 1.25,
+            focused: true,
+            disabled: false,
+            reserved: [0, 0, 0, 0],
+        };
+        assert_eq!(focus_to_physical((1920, 0), &mon), Some((0, 0)));
+        assert_eq!(focus_to_physical((2020, 80), &mon), Some((125, 100)));
+        assert_eq!(focus_to_physical((1919, 10), &mon), None);
+        assert_eq!(focus_to_physical((4000, 10), &mon), None);
     }
 }

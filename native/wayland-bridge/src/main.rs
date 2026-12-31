@@ -38,7 +38,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 use bmp::ShmRing;
 use capture::{CaptureMode, Capturer, FrameState};
 use keyboard::KeyboardController;
-use pointer::PointerController;
+use pointer::{CursorParkMode, PointerController};
 use protocol::{mono_ns, PushEvent, Request, RequestEnvelope, Response, SpanRecord};
 
 struct OutputEntry {
@@ -210,6 +210,7 @@ struct Config {
     shm_dir: PathBuf,
     double_esc_ms: u64,
     mouse_override: bool,
+    cursor_park: CursorParkMode,
 }
 
 fn parse_args_from<I, S>(args: I) -> Config
@@ -223,6 +224,7 @@ where
         shm_dir: PathBuf::from(format!("/dev/shm/comp-use-bridge-{}", process::id())),
         double_esc_ms: 450,
         mouse_override: false,
+        cursor_park: CursorParkMode::Task,
     };
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
@@ -247,6 +249,14 @@ where
             }
             "--no-mouse-override" => {
                 cfg.mouse_override = false;
+            }
+            "--cursor-park" => {
+                if let Some(v) = iter.next() {
+                    cfg.cursor_park = match v.as_ref() {
+                        "action" => CursorParkMode::Action,
+                        _ => CursorParkMode::Task,
+                    };
+                }
             }
             _ => {}
         }
@@ -323,6 +333,10 @@ fn handle_request(
             force,
             probe_only,
             encode_cached,
+            thumb_w,
+            thumb_h,
+            focus,
+            focus_radius,
         } => {
             let res = (|| {
                 let (name, output) = state.find_output(monitor.as_deref())?;
@@ -333,7 +347,15 @@ fn handle_request(
                 let mon_opt = state.ensure_monitor(&name);
                 let meta_dur_ns = (mono_ns() - meta_start_ns).max(0);
                 let cursor_ctx = cursor.zip(mon_opt.as_ref());
-                let mode = CaptureMode { force, probe_only, encode_cached };
+                let thumb_dims = thumb_w.zip(thumb_h).filter(|&(w, h)| w > 0 && h > 0);
+                let mode = CaptureMode {
+                    force,
+                    probe_only,
+                    encode_cached,
+                    thumb_dims,
+                    focus: focus.map(|[x, y]| (x, y)),
+                    focus_radius: focus_radius.unwrap_or(16),
+                };
                 let hud_guard = if encode_cached && capturer.has_cached_grab(&name) {
                     None
                 } else {
@@ -390,7 +412,9 @@ fn handle_request(
                 Ok::<_, String>(json!({
                     "monitor": name,
                     "path": out.path,
+                    "thumb_path": out.thumb_path,
                     "changed": out.changed,
+                    "roi_changed": out.roi_changed,
                     "taken_ms": out.taken_ms,
                     "content_w": out.content_w,
                     "content_h": out.content_h,
@@ -603,12 +627,14 @@ fn main() {
     let vkb_mgr = state.vkb_mgr.clone().expect("missing zwp_virtual_keyboard_manager_v1");
     let vp = vptr_mgr.create_virtual_pointer(Some(&seat), &qh, ());
     let vk = vkb_mgr.create_virtual_keyboard(&seat, &qh, ());
-    let mut pointer = PointerController::new(conn.clone(), vp);
+    let mut pointer = PointerController::new(conn.clone(), vp, cfg.cursor_park);
     let mut keyboard = KeyboardController::new(conn.clone(), vk).expect("failed to upload XKB keymap");
     let _ = conn.flush();
 
     let ring = ShmRing::new(cfg.shm_dir.clone()).expect("failed to create /dev/shm ring dir");
-    let mut capturer = Capturer::new(ring);
+    let thumb_ring = ShmRing::with_prefix(cfg.shm_dir.clone(), "thumb", false)
+        .expect("failed to create /dev/shm thumb ring");
+    let mut capturer = Capturer::new(ring, thumb_ring);
 
     let abort_reason = Arc::new(AtomicU8::new(failsafe::ABORT_NONE));
     let agent_active_until_ms = Arc::new(AtomicU64::new(0));
@@ -665,5 +691,10 @@ mod tests {
         assert!(enabled.mouse_override);
         let disabled = parse_args_from(["--mouse-override", "--no-mouse-override"]);
         assert!(!disabled.mouse_override);
+        assert_eq!(def.cursor_park, CursorParkMode::Task);
+        let action_park = parse_args_from(["--cursor-park", "action"]);
+        assert_eq!(action_park.cursor_park, CursorParkMode::Action);
+        let task_park = parse_args_from(["--cursor-park", "task"]);
+        assert_eq!(task_park.cursor_park, CursorParkMode::Task);
     }
 }

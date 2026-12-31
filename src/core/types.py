@@ -137,3 +137,8 @@ class HarnessConfig:
     idle_debounce_s: float = 4.0
     task_tail_warmup_s: float = 12.0
     rebake_idle_s: float = 60.0
+    thumb_w: int = 512
+    thumb_h: int = 288
+    voice_prime: bool = True
+    cursor_park: str = "task"
+    windows_click_mode: str = "mouse"

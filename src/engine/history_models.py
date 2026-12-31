@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Literal
 
 from core.memory import TaskTurnRecord
 from engine.reasoning import estimate_tokens
+
+type ImageTier = Literal["full", "thumb", "collapsed"]
 
 COLLAPSED_PLACEHOLDER = "This screenshot has been collapsed."
 SCREEN_UNCHANGED_MARKER = "Screen unchanged since last frame."
 _PASSIVE_VERBS = ("«noop!", "«done!", "«answer!", "«fail!")
 DEFAULT_IMAGE_TOKENS = 1296  # 1536x864 (48x27) Qwen4 ViT token footprint
+DEFAULT_THUMB_TOKENS = 144  # 512x288 (16x9) Qwen4 ViT token footprint
 COLLAPSED_TOKENS = 12
 SHM_RING_LIMIT = 96
 SYSTEM_OVERHEAD = 16
@@ -36,6 +39,9 @@ class HistoryTurn:
     note: str = ""
     error: str | None = None
     task_id: int | None = None
+    thumb_path: str | None = None
+    thumb_tokens: int = DEFAULT_THUMB_TOKENS
+    image_tier: ImageTier = "full"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +52,7 @@ class HistoryBudget:
     reserve_tokens: int = 2048
     max_live_images: int = 10
     keep_recent_images: int = 2
+    max_thumb_images: int = 12
     keep_full_reasoning_turns: int = 2
     target_low_tokens: int = 2400
     max_archive_text_tokens: int = 2200
@@ -67,35 +74,26 @@ class HistoryBudget:
     @classmethod
     def for_context(cls, max_context: int) -> HistoryBudget:
         """Scale image, Hot Tail, and baked memory budgets with context size."""
-        if max_context >= 49152:
-            return cls(
-                max_context=max_context,
-                max_live_images=10,
-                keep_recent_images=2,
-                keep_full_reasoning_turns=2,
-                target_low_tokens=5000,
-                max_archive_text_tokens=6000,
-                idle_compact_images=7,
-                hot_tail_rebake_tokens=4500,
-                max_baked_memory_tokens=18000,
-            )
         if max_context >= 32768:
+            baked = 18000 if max_context >= 49152 else 10000
             return cls(
                 max_context=max_context,
                 max_live_images=10,
                 keep_recent_images=2,
+                max_thumb_images=12,
                 keep_full_reasoning_turns=2,
                 target_low_tokens=5000,
                 max_archive_text_tokens=6000,
                 idle_compact_images=7,
                 hot_tail_rebake_tokens=4500,
-                max_baked_memory_tokens=10000,
+                max_baked_memory_tokens=baked,
             )
         if max_context >= 16384:
             return cls(
                 max_context=max_context,
                 max_live_images=10,
                 keep_recent_images=2,
+                max_thumb_images=8,
                 keep_full_reasoning_turns=2,
                 target_low_tokens=3500,
                 max_archive_text_tokens=4500,
@@ -107,6 +105,7 @@ class HistoryBudget:
             max_context=max_context,
             max_live_images=6,
             keep_recent_images=1,
+            max_thumb_images=4,
             keep_full_reasoning_turns=2,
             idle_compact_images=4,
             target_low_tokens=2400,
@@ -140,6 +139,39 @@ class HistoryBudget:
             raise ValueError("memory rebake budgets must be positive")
 
 
+def effective_image_tier(turn: HistoryTurn) -> ImageTier:
+    """Resolve the active rendering tier, keeping legacy `collapsed=True` authoritative."""
+    if turn.image_path is None or turn.collapsed or turn.image_tier == "collapsed":
+        return "collapsed"
+    if turn.image_tier == "thumb":
+        return "thumb" if turn.thumb_path is not None else "collapsed"
+    return "full"
+
+
+def resolve_turn_image(turn: HistoryTurn) -> tuple[str | None, bool]:
+    """Return `(image_url, collapsed)` for rendering a committed `HistoryTurn`."""
+    if turn.image_path is None:
+        return None, False
+    tier = effective_image_tier(turn)
+    if tier == "full":
+        return turn.image_path, False
+    if tier == "thumb":
+        return turn.thumb_path, False
+    return turn.image_path, True
+
+
+def turn_image_tokens(turn: HistoryTurn) -> int:
+    """Return the token footprint of a turn's image at its active tier."""
+    if turn.image_path is None:
+        return 0
+    tier = effective_image_tier(turn)
+    if tier == "full":
+        return turn.image_tokens
+    if tier == "thumb":
+        return turn.thumb_tokens
+    return COLLAPSED_TOKENS
+
+
 def format_user_message(
     image_path: str | None,
     collapsed: bool,
@@ -171,10 +203,7 @@ def estimate_turn_tokens(turn: HistoryTurn) -> int:
         + estimate_tokens(turn.reply)
         + reasoning_tok
     )
-    img_cost = 0
-    if turn.image_path is not None:
-        img_cost = COLLAPSED_TOKENS if turn.collapsed else turn.image_tokens
-    return text_tokens + img_cost + TURN_OVERHEAD
+    return text_tokens + turn_image_tokens(turn) + TURN_OVERHEAD
 
 
 def estimate_pending_tokens(
@@ -242,6 +271,7 @@ def fold_turns_shadow(turns: Sequence[HistoryTurn]) -> list[HistoryTurn]:
         replace(
             t,
             collapsed=True if t.image_path is not None else t.collapsed,
+            image_tier="collapsed" if t.image_path is not None else t.image_tier,
             reasoning="",
             reasoning_tokens=0,
         )

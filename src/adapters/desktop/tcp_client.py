@@ -25,9 +25,18 @@ def build_windows_bridge_cmd(
     *,
     double_esc_ms: int = 450,
     mouse_override: bool = False,
+    click_mode: str = "mouse",
 ) -> list[str]:
     """Build the argv list used to launch `windows-bridge.exe`."""
-    cmd = [str(binary_path), "--port", "0", "--double-esc-ms", str(double_esc_ms)]
+    cmd = [
+        str(binary_path),
+        "--port",
+        "0",
+        "--double-esc-ms",
+        str(double_esc_ms),
+        "--click-mode",
+        click_mode,
+    ]
     cmd.append("--mouse-override" if mouse_override else "--no-mouse-override")
     return cmd
 
@@ -66,6 +75,7 @@ class TcpBridgeClient(StreamBridgeClient):
         binary_path: Path | None = None,
         double_esc_ms: int = 450,
         mouse_override: bool = False,
+        click_mode: str = "mouse",
         startup_timeout_s: float = 8.0,
         request_timeout_s: float = 5.0,
     ) -> None:
@@ -76,6 +86,7 @@ class TcpBridgeClient(StreamBridgeClient):
         )
         self.double_esc_ms = double_esc_ms
         self.mouse_override = mouse_override
+        self.click_mode = click_mode
         self._token = secrets.token_hex(32)
         self._stderr: deque[str] = deque(maxlen=64)
         self._job = ChildProcessJob()
@@ -99,6 +110,7 @@ class TcpBridgeClient(StreamBridgeClient):
             self.binary_path,
             double_esc_ms=self.double_esc_ms,
             mouse_override=self.mouse_override,
+            click_mode=self.click_mode,
         )
         env = {**os.environ, BRIDGE_ENV_AUTH: self._token}
         self._stderr.clear()

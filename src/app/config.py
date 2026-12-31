@@ -15,6 +15,8 @@ VALID_MODES = frozenset({"voice", "chat", "look"})
 VALID_EFFORTS = frozenset({"off", "low", "high"})
 VALID_LANGUAGES = frozenset({"en", "ru"})
 VALID_BACKENDS = frozenset({"auto", "hyprland", "windows"})
+VALID_CURSOR_PARKS = frozenset({"task", "action"})
+VALID_WIN_CLICK_MODES = frozenset({"mouse", "pen"})
 
 
 def default_stt_python(base: Path, *, platform: str | None = None) -> Path:
@@ -60,6 +62,11 @@ class AppConfig:
     idle_debounce_s: float = 4.0
     task_tail_warmup_s: float = 12.0
     rebake_idle_s: float = 60.0
+    thumb_w: int = 512
+    thumb_h: int = 288
+    voice_prime: bool = True
+    cursor_park: str = "task"
+    windows_click_mode: str = "mouse"
     hud_enabled: bool = False
     hud_auto_launch: bool = True
     hud_port: int = 8765
@@ -115,6 +122,16 @@ def _validate(cfg: AppConfig) -> AppConfig:
         raise ValueError(
             f"invalid [platform].backend={cfg.backend!r}; expected one of {sorted(VALID_BACKENDS)}"
         )
+    if cfg.cursor_park not in VALID_CURSOR_PARKS:
+        raise ValueError(
+            f"invalid [session].cursor_park={cfg.cursor_park!r}; "
+            f"expected one of {sorted(VALID_CURSOR_PARKS)}"
+        )
+    if cfg.windows_click_mode not in VALID_WIN_CLICK_MODES:
+        raise ValueError(
+            f"invalid [session].windows_click_mode={cfg.windows_click_mode!r}; "
+            f"expected one of {sorted(VALID_WIN_CLICK_MODES)}"
+        )
     return cfg
 
 
@@ -160,6 +177,11 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
         "idle_debounce_s": float(ses.get("idle_debounce_s", 4.0)),
         "task_tail_warmup_s": float(ses.get("task_tail_warmup_s", 12.0)),
         "rebake_idle_s": float(ses.get("rebake_idle_s", 60.0)),
+        "thumb_w": int(ses.get("thumb_w", 512)),
+        "thumb_h": int(ses.get("thumb_h", 288)),
+        "voice_prime": bool(ses.get("voice_prime", True)),
+        "cursor_park": str(ses.get("cursor_park", "task")).strip().lower(),
+        "windows_click_mode": str(ses.get("windows_click_mode", "mouse")).strip().lower(),
     }
 
 
@@ -254,7 +276,11 @@ def format_human_config(cfg: AppConfig, source: Path | None) -> str:
         f"idle_compaction={cfg.idle_compaction} "
         f"idle_debounce_s={cfg.idle_debounce_s} "
         f"task_tail_warmup_s={cfg.task_tail_warmup_s} "
-        f"rebake_idle_s={cfg.rebake_idle_s}",
+        f"rebake_idle_s={cfg.rebake_idle_s} "
+        f"thumb={cfg.thumb_w}x{cfg.thumb_h} "
+        f"voice_prime={cfg.voice_prime} "
+        f"cursor_park={cfg.cursor_park} "
+        f"windows_click_mode={cfg.windows_click_mode}",
         f"  [hud]     enabled={cfg.hud_enabled} auto_launch={cfg.hud_auto_launch} "
         f"port={cfg.hud_port} show_reasoning={cfg.hud_show_reasoning}",
         f"  [stt]     python={cfg.stt_python} script={cfg.stt_script} "

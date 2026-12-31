@@ -5,7 +5,7 @@ mod imp {
     use crate::monitors::WinMonitor;
     use bridge_core::bmp::{
         FrameRing, LetterboxParams, PixelOrder, draw_cursor_hotspot, encode_letterbox_bmp,
-        fast_frame_hash_region, resize_mode_name,
+        encode_thumb_bmp, fast_frame_hash_region, fast_roi_hash, resize_mode_name,
     };
     use bridge_core::protocol::mono_ns;
     use std::collections::HashMap;
@@ -40,11 +40,16 @@ mod imp {
         pub force: bool,
         pub probe_only: bool,
         pub encode_cached: bool,
+        pub thumb_dims: Option<(u32, u32)>,
+        pub focus: Option<(i32, i32)>,
+        pub focus_radius: u32,
     }
 
     pub struct CaptureOutput {
         pub path: Option<String>,
+        pub thumb_path: Option<String>,
         pub changed: bool,
+        pub roi_changed: Option<bool>,
         pub taken_ms: f64,
         pub content_w: u32,
         pub content_h: u32,
@@ -309,20 +314,24 @@ mod imp {
 
     pub struct Capturer {
         ring: FrameRing,
+        thumb_ring: FrameRing,
         duplicators: HashMap<String, OutputDuplicator>,
         last_sig: HashMap<String, (u64, u32, u32, Option<(u32, u32)>)>,
         cached_raw: HashMap<String, (Vec<u8>, u32, u32)>,
         bmp_buf: Vec<u8>,
+        thumb_buf: Vec<u8>,
     }
 
     impl Capturer {
-        pub fn new(ring: FrameRing) -> Self {
+        pub fn new(ring: FrameRing, thumb_ring: FrameRing) -> Self {
             Self {
                 ring,
+                thumb_ring,
                 duplicators: HashMap::new(),
                 last_sig: HashMap::new(),
                 cached_raw: HashMap::new(),
                 bmp_buf: Vec::new(),
+                thumb_buf: Vec::new(),
             }
         }
 
@@ -365,6 +374,22 @@ mod imp {
         ) -> Result<CaptureOutput, String> {
             let t0 = Instant::now();
             let (canvas_w, canvas_h, active_w, active_h) = dims;
+            let focus_px = if mode.probe_only {
+                mode.focus.and_then(|(fx, fy)| {
+                    let lx = fx - mon.x;
+                    let ly = fy - mon.y;
+                    if lx < 0 || ly < 0 || lx >= mon.width || ly >= mon.height {
+                        return None;
+                    }
+                    Some((lx, ly))
+                })
+            } else {
+                None
+            };
+            let prev_roi_hash = focus_px.and_then(|(fx, fy)| {
+                let (prev_raw, pw, ph) = self.cached_raw.get(&mon.name)?;
+                Some(fast_roi_hash(prev_raw, *pw, *ph, pw * 4, false, fx, fy, mode.focus_radius))
+            });
             let grab_start_ns = mono_ns();
             let (raw, src_w, src_h) = if mode.encode_cached {
                 if let Some(c) = self.cached_raw.get(&mon.name) {
@@ -400,9 +425,14 @@ mod imp {
             let hash_dur_ns = (mono_ns() - hash_start_ns).max(0);
             let sig = (hash, src_w, src_h, cursor_canvas);
             let changed = mode.force || self.last_sig.get(&mon.name) != Some(&sig);
+            let roi_changed = focus_px.map(|(fx, fy)| {
+                let curr = fast_roi_hash(&raw, src_w, src_h, src_w * 4, false, fx, fy, mode.focus_radius);
+                prev_roi_hash.map(|p| p != curr).unwrap_or(changed)
+            });
             let mut encode_start_ns = 0i64;
             let mut encode_dur_ns = 0i64;
             let mut path = None;
+            let mut thumb_path = None;
             let mut bmp_bytes = 0usize;
             if changed && !mode.probe_only {
                 encode_start_ns = mono_ns();
@@ -412,12 +442,37 @@ mod imp {
                 }
                 bmp_bytes = self.bmp_buf.len();
                 path = Some(self.ring.write(&self.bmp_buf)?);
+                if let Some((tw, th)) = mode.thumb_dims.filter(|&(w, h)| w > 0 && h > 0) {
+                    let thumb_cursor = cursor_canvas.map(|(cx, cy)| {
+                        let tx = ((cx as f64 / canvas_w.max(1) as f64) * tw.saturating_sub(1) as f64)
+                            .round()
+                            .clamp(0.0, tw.saturating_sub(1) as f64) as u32;
+                        let ty = ((cy as f64 / canvas_h.max(1) as f64) * th.saturating_sub(1) as f64)
+                            .round()
+                            .clamp(0.0, th.saturating_sub(1) as f64) as u32;
+                        (tx, ty)
+                    });
+                    encode_thumb_bmp(
+                        &raw,
+                        src_w,
+                        src_h,
+                        src_w * 4,
+                        PixelOrder::Bgrx,
+                        tw,
+                        th,
+                        thumb_cursor,
+                        &mut self.thumb_buf,
+                    );
+                    thumb_path = Some(self.thumb_ring.write(&self.thumb_buf)?);
+                }
                 encode_dur_ns = (mono_ns() - encode_start_ns).max(0);
                 self.last_sig.insert(mon.name.clone(), sig);
             }
             Ok(CaptureOutput {
                 path,
+                thumb_path,
                 changed,
+                roi_changed,
                 taken_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 content_w: box_cfg.content_w,
                 content_h: box_cfg.content_h,

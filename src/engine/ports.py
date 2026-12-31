@@ -20,7 +20,13 @@ class DesktopPort(Protocol):
     def refresh_monitors(self) -> tuple[MonitorGeometry, LetterboxSpec]: ...
 
     def capture(
-        self, *, force: bool = False, probe_only: bool = False, encode_cached: bool = False
+        self,
+        *,
+        force: bool = False,
+        probe_only: bool = False,
+        encode_cached: bool = False,
+        focus: tuple[int, int] | None = None,
+        focus_radius: int = 16,
     ) -> CapturedFrame: ...
 
     def execute(self, step: RilStep, *, typing_delay_ms: int = 0) -> ExecResult: ...
@@ -164,6 +170,7 @@ class StreamState:
     executed_steps: list[dict[str, Any]] | None = None
     last_event: RilEvent | None = None
     note: str = ""
+    action_done_ms: float | None = None
 
     def record_usage(self, delta: BasaltDelta) -> None:
         if delta.prompt_tokens is not None:

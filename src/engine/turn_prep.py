@@ -7,6 +7,7 @@ import inspect
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from typing import Any
 
 from adapters.basalt_proto import BasaltDelta, BasaltRequestOptions
 from adapters.desktop.types import CapturedFrame
@@ -156,6 +157,7 @@ def build_history_turn(
 ) -> HistoryTurn:
     """Construct a `HistoryTurn` preserving reasoning, note, timestamp, error, and task ID."""
     img = frame.path if frame.changed else None
+    thumb = frame.thumb_path if frame.changed else None
     cr, rt = prepare_turn_reasoning(st.reasoning, st.reasoning_tokens)
     return HistoryTurn(
         img,
@@ -171,6 +173,9 @@ def build_history_turn(
         note=st.note,
         error=metrics.error,
         task_id=meta.task_id,
+        thumb_path=thumb,
+        thumb_tokens=frame.thumb_tokens,
+        image_tier="full",
     )
 
 
@@ -267,3 +272,49 @@ async def close_async_stream(stream: object) -> None:
         res = aclose()
         if inspect.isawaitable(res):
             await res
+
+
+def build_turn_request(
+    frame: CapturedFrame,
+    pending_text: str,
+    stamp: str,
+    history: Any,
+) -> tuple[str | None, int, list[dict[str, Any]]]:
+    """Compact history for the incoming frame and render OpenAI messages."""
+    img = frame.path if frame.changed else None
+    collapsed = int(
+        history.maybe_compact(
+            pending_image=img is not None,
+            pending_text=pending_text,
+            pending_stamp=stamp,
+            pending_image_tokens=frame.image_tokens,
+        )
+    )
+    msgs: list[dict[str, Any]] = history.build_messages(
+        pending_image=img, pending_text=pending_text, pending_stamp=stamp
+    )
+    return img, collapsed, msgs
+
+
+def finish_turn_metrics(
+    raw_m: TurnMetrics,
+    frame: CapturedFrame,
+    st: StreamState,
+    collapsed: int,
+    reply: str,
+) -> tuple[str, TurnMetrics]:
+    """Attach frame metadata and sanitize repetition loops at turn end."""
+    metrics = TurnMetrics(
+        raw_m.turn_id,
+        frame.changed,
+        raw_m.ttft_ms,
+        raw_m.total_ms,
+        raw_m.prompt_tokens,
+        raw_m.completion_tokens,
+        raw_m.cached_tokens,
+        raw_m.finish_reason,
+        raw_m.action_text,
+        raw_m.error,
+        collapsed,
+    )
+    return finalize_reply(reply, st, metrics)

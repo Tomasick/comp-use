@@ -638,23 +638,61 @@ pub fn fast_frame_hash_region(
     hash_slice(&bytes[b0..b1])
 }
 
+pub use bridge_core::bmp::fast_roi_hash;
+
+/// Encode `src` into a compact thumbnail BMP (`tw x th`) without unsharp mask for `<1 ms` speed.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_thumb_bmp(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    stride: u32,
+    order: PixelOrder,
+    y_invert: bool,
+    tw: u32,
+    th: u32,
+    cursor_canvas: Option<(u32, u32)>,
+) -> Vec<u8> {
+    let box_cfg = LetterboxParams::compute(src_w, src_h, tw, th, tw, th);
+    let row_stride = ((box_cfg.canvas_w as usize * 3) + 3) & !3;
+    let mut out = vec![0u8; BMP_HEADER_LEN + row_stride * box_cfg.canvas_h as usize];
+    write_header(&mut out, box_cfg.canvas_w, box_cfg.canvas_h, row_stride);
+    if src_w == box_cfg.content_w * 2 && src_h == box_cfg.content_h * 2 {
+        encode_box_2x(src, src_h, stride, order, y_invert, box_cfg, &mut out, row_stride);
+    } else if src_w > box_cfg.content_w || src_h > box_cfg.content_h {
+        encode_area(src, src_w, src_h, stride, order, y_invert, box_cfg, &mut out, row_stride);
+    } else {
+        encode_bilinear(src, src_w, src_h, stride, order, y_invert, box_cfg, &mut out, row_stride);
+    }
+    if let Some((cx, cy)) = cursor_canvas {
+        bridge_core::bmp::draw_cursor_hotspot_small(&mut out, tw, th, cx, cy);
+    }
+    out
+}
+
 pub struct ShmRing {
     dir: PathBuf,
+    prefix: &'static str,
     seq: u64,
+    cleanup_dir: bool,
 }
 
 impl ShmRing {
     pub fn new(dir: PathBuf) -> Result<Self, String> {
+        Self::with_prefix(dir, "frame", true)
+    }
+
+    pub fn with_prefix(dir: PathBuf, prefix: &'static str, cleanup_dir: bool) -> Result<Self, String> {
         fs::create_dir_all(&dir)
             .map_err(|e| format!("failed to create shm dir {}: {e}", dir.display()))?;
-        Ok(Self { dir, seq: 0 })
+        Ok(Self { dir, prefix, seq: 0, cleanup_dir })
     }
 
     pub fn write(&mut self, data: &[u8]) -> Result<PathBuf, String> {
         let seq = self.seq;
         self.seq = self.seq.wrapping_add(1);
-        let path = self.dir.join(format!("frame_{seq:06}.bmp"));
-        let tmp = self.dir.join(format!(".tmp_{seq:06}.bmp"));
+        let path = self.dir.join(format!("{}_{seq:06}.bmp", self.prefix));
+        let tmp = self.dir.join(format!(".tmp_{}_{seq:06}.bmp", self.prefix));
         let mut file =
             File::create(&tmp).map_err(|e| format!("failed to create {}: {e}", tmp.display()))?;
         file.write_all(data)
@@ -663,7 +701,7 @@ impl ShmRing {
         fs::rename(&tmp, &path)
             .map_err(|e| format!("failed to rename {} -> {}: {e}", tmp.display(), path.display()))?;
         if seq >= RING_SLOTS {
-            let old = self.dir.join(format!("frame_{:06}.bmp", seq - RING_SLOTS));
+            let old = self.dir.join(format!("{}_{:06}.bmp", self.prefix, seq - RING_SLOTS));
             let _ = fs::remove_file(old);
         }
         Ok(path)
@@ -672,7 +710,9 @@ impl ShmRing {
 
 impl Drop for ShmRing {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        if self.cleanup_dir {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 }
 

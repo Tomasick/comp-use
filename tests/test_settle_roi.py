@@ -1,0 +1,104 @@
+"""Unit tests for SSE-settle overlap, ROI fast-wakeup, focus extraction, and new config keys."""
+
+from __future__ import annotations
+
+import asyncio
+import unittest
+from dataclasses import dataclass
+
+from app.cli_args import build_harness_config, parse_cli_args
+from app.config import load_app_config
+from core.types import RilEvent
+from engine.pacer import SettlePlan
+from engine.settle import adjust_plan_for_elapsed, extract_focus_point, wait_for_settled_frame
+
+
+@dataclass(frozen=True, slots=True)
+class _RoiFrame:
+    changed: bool
+    roi_changed: bool | None = None
+
+
+class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
+    def test_adjust_plan_for_elapsed_subtracts_without_negative(self) -> None:
+        plan = SettlePlan(initial_ms=25, max_wait_ms=160, poll_ms=25, debounce_ms=15)
+        adj = adjust_plan_for_elapsed(plan, 18.7)
+        self.assertEqual(adj.initial_ms, 7)
+        self.assertEqual(adj.max_wait_ms, 142)
+        zeroed = adjust_plan_for_elapsed(plan, 500.0)
+        self.assertEqual(zeroed.initial_ms, 0)
+        self.assertEqual(zeroed.max_wait_ms, 0)
+
+    def test_extract_focus_point_handles_pointer_actions(self) -> None:
+        self.assertEqual(extract_focus_point(RilEvent("click", ("120", "340")), None), (120, 340))
+        self.assertEqual(extract_focus_point(RilEvent("click"), (500, 600)), (500, 600))
+        self.assertEqual(
+            extract_focus_point(RilEvent("scroll", ("-5", "300", "400")), None), (300, 400)
+        )
+        self.assertEqual(
+            extract_focus_point(RilEvent("drag", ("10", "20", "80", "90")), None), (80, 90)
+        )
+        self.assertIsNone(extract_focus_point(RilEvent("key", ("return",)), (500, 500)))
+
+    async def test_roi_changed_true_skips_debounce_poll(self) -> None:
+        probes = 0
+        encoded = 0
+
+        def _probe() -> _RoiFrame:
+            nonlocal probes
+            probes += 1
+            return _RoiFrame(changed=True, roi_changed=True)
+
+        def _encode() -> _RoiFrame:
+            nonlocal encoded
+            encoded += 1
+            return _RoiFrame(changed=True, roi_changed=True)
+
+        plan = SettlePlan(
+            initial_ms=0, max_wait_ms=200, poll_ms=20, debounce_ms=50, mode="first_change"
+        )
+        res = await wait_for_settled_frame(
+            _probe, asyncio.Event(), plan, probe_fn=_probe, encode_cached_fn=_encode
+        )
+        self.assertIsNotNone(res)
+        self.assertEqual(probes, 1)
+        self.assertEqual(encoded, 1)
+
+    async def test_roi_changed_false_keeps_debounce_poll(self) -> None:
+        probes = 0
+
+        def _probe() -> _RoiFrame:
+            nonlocal probes
+            probes += 1
+            return _RoiFrame(changed=True, roi_changed=False)
+
+        plan = SettlePlan(
+            initial_ms=0, max_wait_ms=200, poll_ms=20, debounce_ms=10, mode="first_change"
+        )
+        res = await wait_for_settled_frame(_probe, asyncio.Event(), plan, probe_fn=_probe)
+        self.assertIsNotNone(res)
+        self.assertEqual(probes, 2)
+
+    def test_config_and_cli_parse_new_session_options(self) -> None:
+        app_cfg = load_app_config()
+        self.assertEqual((app_cfg.thumb_w, app_cfg.thumb_h), (512, 288))
+        self.assertTrue(app_cfg.voice_prime)
+        self.assertEqual(app_cfg.cursor_park, "task")
+        self.assertEqual(app_cfg.windows_click_mode, "mouse")
+
+        args = parse_cli_args(
+            [
+                "chat",
+                "--no-thumbs",
+                "--no-voice-prime",
+                "--cursor-park",
+                "action",
+                "--windows-click",
+                "pen",
+            ]
+        )
+        hcfg = build_harness_config(args)
+        self.assertEqual((hcfg.thumb_w, hcfg.thumb_h), (0, 0))
+        self.assertFalse(hcfg.voice_prime)
+        self.assertEqual(hcfg.cursor_park, "action")
+        self.assertEqual(hcfg.windows_click_mode, "pen")

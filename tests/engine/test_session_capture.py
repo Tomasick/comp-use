@@ -22,9 +22,15 @@ class _HashDedupDesktop(FakeDesktop):
         self.dirty = False
 
     def capture(
-        self, *, force: bool = False, probe_only: bool = False, encode_cached: bool = False
+        self,
+        *,
+        force: bool = False,
+        probe_only: bool = False,
+        encode_cached: bool = False,
+        focus: tuple[int, int] | None = None,
+        focus_radius: int = 16,
     ) -> CapturedFrame:
-        del probe_only, encode_cached
+        del probe_only, encode_cached, focus, focus_radius
         self.force_calls.append(force)
         self.capture_count += 1
         changed = force or self.dirty or self.capture_count == 1
@@ -215,9 +221,15 @@ class SessionCaptureDedupTest(unittest.IsolatedAsyncioTestCase):
     async def test_changed_capture_without_path_retries_with_force(self) -> None:
         class _BlindOnceDesktop(_HashDedupDesktop):
             def capture(
-                self, *, force: bool = False, probe_only: bool = False, encode_cached: bool = False
+                self,
+                *,
+                force: bool = False,
+                probe_only: bool = False,
+                encode_cached: bool = False,
+                focus: tuple[int, int] | None = None,
+                focus_radius: int = 16,
             ) -> CapturedFrame:
-                del probe_only, encode_cached
+                del probe_only, encode_cached, focus, focus_radius
                 self.force_calls.append(force)
                 self.capture_count += 1
                 if not force:

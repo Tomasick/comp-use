@@ -271,18 +271,95 @@ pub fn draw_cursor_hotspot(out: &mut [u8], width: u32, height: u32, cx: u32, cy:
     set_bmp_pixel(out, width, height, row_stride, ix, iy, (255, 255, 255));
 }
 
+/// Dense per-pixel FNV-1a hash over the clamped square `[cx-r..=cx+r, cy-r..=cy+r]`.
+/// Ignores the alpha byte and respects `y_invert`.
+#[allow(clippy::too_many_arguments)]
+pub fn fast_roi_hash(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride: u32,
+    y_invert: bool,
+    cx: i32,
+    cy: i32,
+    radius: u32,
+) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    if src_w == 0 || src_h == 0 || src_stride == 0 {
+        return hash;
+    }
+    let max_x = src_w as i32 - 1;
+    let max_y = src_h as i32 - 1;
+    let r = radius as i32;
+    let x0 = cx.saturating_sub(r).clamp(0, max_x) as usize;
+    let x1 = cx.saturating_add(r).clamp(0, max_x) as usize;
+    let y0 = cy.saturating_sub(r).clamp(0, max_y) as usize;
+    let y1 = cy.saturating_add(r).clamp(0, max_y) as usize;
+    let stride = src_stride as usize;
+    for y in y0..=y1 {
+        let ry = if y_invert { max_y as usize - y } else { y };
+        let row = ry * stride;
+        for x in x0..=x1 {
+            let off = row + x * 4;
+            if off + 3 <= src.len() {
+                let px = u32::from_le_bytes([src[off], src[off + 1], src[off + 2], 0]);
+                hash ^= px as u64;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    hash
+}
+
+/// Encode raw `Bgrx`/`Rgbx` pixels into a compact thumbnail BMP (`tw x th`) with optional cursor.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_thumb_bmp(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride: u32,
+    order: PixelOrder,
+    tw: u32,
+    th: u32,
+    cursor_canvas: Option<(u32, u32)>,
+    out: &mut Vec<u8>,
+) {
+    let box_cfg = LetterboxParams::compute(src_w, src_h, tw, th, tw, th);
+    encode_letterbox_bmp(src, src_w, src_h, src_stride, order, box_cfg, out);
+    if let Some((cx, cy)) = cursor_canvas {
+        draw_cursor_hotspot_small(out, tw, th, cx, cy);
+    }
+}
+
+/// Draw a compact 5px-radius red crosshair (`+`) suitable for small history thumbnails.
+pub fn draw_cursor_hotspot_small(out: &mut [u8], width: u32, height: u32, cx: u32, cy: u32) {
+    let row_stride = ((width as usize) * 3 + 3) & !3;
+    let (ix, iy) = (cx as i32, cy as i32);
+    for d in -5i32..=5 {
+        set_bmp_pixel(out, width, height, row_stride, ix + d, iy, (32, 32, 255));
+        set_bmp_pixel(out, width, height, row_stride, ix, iy + d, (32, 32, 255));
+    }
+    set_bmp_pixel(out, width, height, row_stride, ix, iy, (255, 255, 255));
+}
+
 /// Monotonic 96-slot BMP ring buffer backing zero-copy local Basalt reads.
 pub struct FrameRing {
     dir: PathBuf,
+    prefix: &'static str,
     seq: u64,
+    cleanup_dir: bool,
 }
 
 pub type ShmRing = FrameRing;
 
 impl FrameRing {
     pub fn new(dir: PathBuf) -> Result<Self, String> {
+        Self::with_prefix(dir, "frame", true)
+    }
+
+    pub fn with_prefix(dir: PathBuf, prefix: &'static str, cleanup_dir: bool) -> Result<Self, String> {
         fs::create_dir_all(&dir).map_err(|e| format!("create frame ring dir {}: {e}", dir.display()))?;
-        Ok(Self { dir, seq: 0 })
+        Ok(Self { dir, prefix, seq: 0, cleanup_dir })
     }
 
     pub fn dir(&self) -> &PathBuf {
@@ -292,11 +369,11 @@ impl FrameRing {
     pub fn write(&mut self, bytes: &[u8]) -> Result<String, String> {
         let idx = self.seq;
         self.seq = self.seq.wrapping_add(1);
-        let path = self.dir.join(format!("frame_{idx:06}.bmp"));
+        let path = self.dir.join(format!("{}_{idx:06}.bmp", self.prefix));
         let mut file = File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
         file.write_all(bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
         if idx >= RING_SLOTS {
-            let old = self.dir.join(format!("frame_{:06}.bmp", idx - RING_SLOTS));
+            let old = self.dir.join(format!("{}_{:06}.bmp", self.prefix, idx - RING_SLOTS));
             let _ = fs::remove_file(old);
         }
         Ok(path.to_string_lossy().into_owned())
@@ -305,7 +382,9 @@ impl FrameRing {
 
 impl Drop for FrameRing {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        if self.cleanup_dir {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
@@ -332,9 +411,55 @@ mod tests {
     fn frame_ring_writes_and_cleans_up() {
         let dir = std::env::temp_dir().join(format!("comp-use-ring-test-{}", std::process::id()));
         let mut ring = FrameRing::new(dir.clone()).unwrap();
+        let mut thumb_ring = FrameRing::with_prefix(dir.clone(), "thumb", false).unwrap();
         let p = PathBuf::from(ring.write(b"BMtest").unwrap());
+        let tp = PathBuf::from(thumb_ring.write(b"BMthumb").unwrap());
         assert!(p.is_file());
+        assert!(tp.is_file());
+        assert!(tp.file_name().unwrap().to_string_lossy().starts_with("thumb_"));
+        drop(thumb_ring);
+        assert!(dir.exists());
         drop(ring);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn fast_roi_hash_tracks_inside_and_ignores_outside_and_handles_invert() {
+        let (w, h) = (10u32, 10u32);
+        let stride = w * 4;
+        let src = vec![10u8; (stride * h) as usize];
+        let base = fast_roi_hash(&src, w, h, stride, false, 5, 5, 1);
+
+        let mut inside = src.clone();
+        inside[(5 * stride + 5 * 4) as usize] = 250;
+        assert_ne!(base, fast_roi_hash(&inside, w, h, stride, false, 5, 5, 1));
+
+        let mut outside = src.clone();
+        outside[0] = 250;
+        assert_eq!(base, fast_roi_hash(&outside, w, h, stride, false, 5, 5, 1));
+
+        // Alpha byte change is ignored.
+        let mut alpha_only = src.clone();
+        alpha_only[(5 * stride + 5 * 4 + 3) as usize] = 250;
+        assert_eq!(base, fast_roi_hash(&alpha_only, w, h, stride, false, 5, 5, 1));
+
+        // Edge clamping and y_invert.
+        let edge_base = fast_roi_hash(&src, w, h, stride, true, 0, 0, 4);
+        let mut edge_mod = src.clone();
+        // Logical y=0 with y_invert=true maps to row h-1=9.
+        edge_mod[((h - 1) * stride) as usize] = 200;
+        assert_ne!(edge_base, fast_roi_hash(&edge_mod, w, h, stride, true, 0, 0, 4));
+    }
+
+    #[test]
+    fn encode_thumb_bmp_produces_512x288_valid_bmp() {
+        let src = vec![0x30u8, 0x60, 0x90, 0xFF].repeat(64 * 36);
+        let mut out = Vec::new();
+        encode_thumb_bmp(&src, 64, 36, 64 * 4, PixelOrder::Bgrx, 512, 288, Some((256, 144)), &mut out);
+        assert_eq!(&out[0..2], b"BM");
+        let w = i32::from_le_bytes(out[18..22].try_into().unwrap());
+        let h = i32::from_le_bytes(out[22..26].try_into().unwrap());
+        assert_eq!((w, h), (512, 288));
+        assert_eq!(out.len(), BMP_HEADER_LEN + 512 * 3 * 288);
     }
 }
