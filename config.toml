@@ -109,7 +109,7 @@ thumb_h = 288
 voice_prime = true
 
 # Wayland cursor parking policy: "task" (keep cursor during task, restore on finish) | "action" (restore after every click).
-cursor_park = "task"
+cursor_park = "action"
 
 # Windows single left-click injection mode: "mouse" (SendInput) | "pen" (InjectSyntheticPointerInput hook).
 windows_click_mode = "mouse"

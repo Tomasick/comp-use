@@ -224,7 +224,7 @@ where
         shm_dir: PathBuf::from(format!("/dev/shm/comp-use-bridge-{}", process::id())),
         double_esc_ms: 450,
         mouse_override: false,
-        cursor_park: CursorParkMode::Task,
+        cursor_park: CursorParkMode::Action,
     };
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
@@ -346,7 +346,7 @@ fn handle_request(
                 let cursor = pointer.agent_pos();
                 let mon_opt = state.ensure_monitor(&name);
                 let meta_dur_ns = (mono_ns() - meta_start_ns).max(0);
-                let cursor_ctx = cursor.zip(mon_opt.as_ref());
+                let cursor_ctx = (cursor, mon_opt.as_ref());
                 let thumb_dims = thumb_w.zip(thumb_h).filter(|&(w, h)| w > 0 && h > 0);
                 let mode = CaptureMode {
                     force,
@@ -691,7 +691,7 @@ mod tests {
         assert!(enabled.mouse_override);
         let disabled = parse_args_from(["--mouse-override", "--no-mouse-override"]);
         assert!(!disabled.mouse_override);
-        assert_eq!(def.cursor_park, CursorParkMode::Task);
+        assert_eq!(def.cursor_park, CursorParkMode::Action);
         let action_park = parse_args_from(["--cursor-park", "action"]);
         assert_eq!(action_park.cursor_park, CursorParkMode::Action);
         let task_park = parse_args_from(["--cursor-park", "task"]);

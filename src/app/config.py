@@ -65,7 +65,7 @@ class AppConfig:
     thumb_w: int = 512
     thumb_h: int = 288
     voice_prime: bool = True
-    cursor_park: str = "task"
+    cursor_park: str = "action"
     windows_click_mode: str = "mouse"
     hud_enabled: bool = False
     hud_auto_launch: bool = True
@@ -180,7 +180,7 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
         "thumb_w": int(ses.get("thumb_w", 512)),
         "thumb_h": int(ses.get("thumb_h", 288)),
         "voice_prime": bool(ses.get("voice_prime", True)),
-        "cursor_park": str(ses.get("cursor_park", "task")).strip().lower(),
+        "cursor_park": str(ses.get("cursor_park", "action")).strip().lower(),
         "windows_click_mode": str(ses.get("windows_click_mode", "mouse")).strip().lower(),
     }
 

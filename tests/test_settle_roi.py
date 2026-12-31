@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+import tempfile
 import unittest
 from dataclasses import dataclass
+from pathlib import Path
+from unittest import mock
 
 from app.cli_args import build_harness_config, parse_cli_args
 from app.config import load_app_config
@@ -83,7 +87,7 @@ class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
         app_cfg = load_app_config()
         self.assertEqual((app_cfg.thumb_w, app_cfg.thumb_h), (512, 288))
         self.assertTrue(app_cfg.voice_prime)
-        self.assertEqual(app_cfg.cursor_park, "task")
+        self.assertEqual(app_cfg.cursor_park, "action")
         self.assertEqual(app_cfg.windows_click_mode, "mouse")
 
         args = parse_cli_args(
@@ -92,7 +96,7 @@ class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
                 "--no-thumbs",
                 "--no-voice-prime",
                 "--cursor-park",
-                "action",
+                "task",
                 "--windows-click",
                 "pen",
             ]
@@ -100,5 +104,17 @@ class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
         hcfg = build_harness_config(args)
         self.assertEqual((hcfg.thumb_w, hcfg.thumb_h), (0, 0))
         self.assertFalse(hcfg.voice_prime)
-        self.assertEqual(hcfg.cursor_park, "action")
+        self.assertEqual(hcfg.cursor_park, "task")
         self.assertEqual(hcfg.windows_click_mode, "pen")
+
+    def test_parse_cli_args_reads_config_flag_from_sys_argv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "custom.toml"
+            cfg_path.write_text(
+                '[app]\nmonitor = "DP-1"\n[session]\ncursor_park = "task"\n',
+                encoding="utf-8",
+            )
+            with mock.patch.object(sys, "argv", ["app", "chat", "--config", str(cfg_path)]):
+                args = parse_cli_args(None)
+        self.assertEqual(args.monitor, "DP-1")
+        self.assertEqual(args.cursor_park, "task")

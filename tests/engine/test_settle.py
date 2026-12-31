@@ -51,7 +51,7 @@ class SettleTimingTest(unittest.IsolatedAsyncioTestCase):
         click_plan = compute_settle_plan("«click!10,20»", cfg)
         self.assertEqual(
             (click_plan.mode, click_plan.initial_ms, click_plan.max_wait_ms),
-            ("first_change", 25, 160),
+            ("first_change", 80, 160),
         )
 
         disabled = HarnessConfig(settle_ms=0)

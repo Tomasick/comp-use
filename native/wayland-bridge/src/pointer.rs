@@ -34,8 +34,8 @@ pub fn resolve_agent_target(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CursorParkMode {
-    #[default]
     Task,
+    #[default]
     Action,
 }
 

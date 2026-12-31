@@ -149,7 +149,7 @@ class PacingProfile:
         type_cap = min(100, self.move_ms or 100)
         return {
             "click": SettlePlan(
-                min(self.instant_ms, self.press_ms),
+                min(max(self.instant_ms, 80), self.press_ms),
                 self.press_ms,
                 poll_ms=25,
                 debounce_ms=15,

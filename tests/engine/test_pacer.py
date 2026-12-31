@@ -43,7 +43,7 @@ class ActionPacerTest(unittest.IsolatedAsyncioTestCase):
         click_p = prof.plan_settle(RilEvent("click", ("10", "20")), "«click!10,20»")
         self.assertEqual(
             (click_p.mode, click_p.initial_ms, click_p.max_wait_ms, click_p.debounce_ms),
-            ("first_change", 25, 160, 15),
+            ("first_change", 80, 160, 15),
         )
         scroll_p = prof.plan_settle(RilEvent("scroll", ("-2", "500", "500")), "«scroll!-2,500,500»")
         self.assertEqual(

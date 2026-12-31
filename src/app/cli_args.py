@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 from app.config import AppConfig, load_app_config
@@ -118,7 +119,7 @@ def build_parser(cfg: AppConfig | None = None) -> argparse.ArgumentParser:
 
 
 def _extract_config_path(argv: list[str] | None) -> Path | None:
-    items = list(argv) if argv is not None else []
+    items = list(argv) if argv is not None else sys.argv[1:]
     for idx, arg in enumerate(items):
         if arg == "--config" and idx + 1 < len(items):
             return Path(items[idx + 1])

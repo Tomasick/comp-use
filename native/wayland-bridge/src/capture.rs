@@ -361,7 +361,7 @@ impl Capturer {
         monitor_name: &str,
         canvas: (u32, u32, u32, u32),
         mode: CaptureMode,
-        cursor_ctx: Option<((i32, i32), &HyprMonitor)>,
+        cursor_ctx: (Option<(i32, i32)>, Option<&HyprMonitor>),
         get_frame: fn(&mut D) -> &mut FrameState,
     ) -> Result<CaptureOutput, String>
     where
@@ -379,8 +379,10 @@ impl Capturer {
                         cached.w, cached.h, canvas_w, canvas_h, active_w, active_h,
                     );
                     let resize_mode = resize_mode_name(cached.w, cached.h, box_cfg);
-                    let cursor_canvas =
-                        cursor_ctx.and_then(|(pos, mon)| cursor_to_canvas(pos, mon, box_cfg));
+                    let cursor_canvas = cursor_ctx
+                        .0
+                        .zip(cursor_ctx.1)
+                        .and_then(|(pos, mon)| cursor_to_canvas(pos, mon, box_cfg));
                     let encode_start_ns = mono_ns();
                     let mut bmp = encode_letterbox_bmp(
                         shm_buf.bytes(),
@@ -433,7 +435,7 @@ impl Capturer {
             }
         }
         let focus_px = if mode.probe_only {
-            mode.focus.and_then(|f| cursor_ctx.and_then(|(_, mon)| focus_to_physical(f, mon)))
+            mode.focus.and_then(|f| cursor_ctx.1.and_then(|mon| focus_to_physical(f, mon)))
         } else {
             None
         };
@@ -462,11 +464,12 @@ impl Capturer {
             CachedGrab { w, h, stride, order, y_invert, raw_bytes },
         );
         let hash_start_ns = mono_ns();
-        let (skip_top, skip_bottom) = hash_insets(cursor_ctx);
+        let cursor_pair = cursor_ctx.0.zip(cursor_ctx.1);
+        let (skip_top, skip_bottom) = hash_insets(cursor_pair);
         let hash = fast_frame_hash_region(bytes, h, stride, y_invert, skip_top, skip_bottom);
         let hash_dur_ns = (mono_ns() - hash_start_ns).max(0);
         let resize_mode = resize_mode_name(w, h, box_cfg);
-        let cursor_canvas = cursor_ctx.and_then(|(pos, mon)| cursor_to_canvas(pos, mon, box_cfg));
+        let cursor_canvas = cursor_pair.and_then(|(pos, mon)| cursor_to_canvas(pos, mon, box_cfg));
         let sig = frame_sig(hash, w, h, cursor_canvas);
         let changed = mode.force || self.last_hashes.get(monitor_name) != Some(&sig);
         let roi_changed = focus_px.map(|(fx, fy)| {

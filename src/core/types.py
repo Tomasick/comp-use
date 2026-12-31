@@ -140,5 +140,5 @@ class HarnessConfig:
     thumb_w: int = 512
     thumb_h: int = 288
     voice_prime: bool = True
-    cursor_park: str = "task"
+    cursor_park: str = "action"
     windows_click_mode: str = "mouse"
