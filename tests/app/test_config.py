@@ -288,6 +288,31 @@ class AppConfigTest(unittest.TestCase):
             self.assertEqual(loaded.semantic.min_open_words, 3)
             self.assertAlmostEqual(loaded.semantic.goal_idle_reset_s, 120.0)
 
+    def test_min_frame_diff_pct_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ok = Path(tmp) / "ok.toml"
+            ok.write_text("[session]\nmin_frame_diff_pct = 0.04\n", encoding="utf-8")
+            self.assertAlmostEqual(load_app_config(ok).min_frame_diff_pct, 0.04)
+            for bad in ("-0.1", "1.5"):
+                p = Path(tmp) / f"bad_{bad}.toml"
+                p.write_text(f"[session]\nmin_frame_diff_pct = {bad}\n", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    load_app_config(p)
+
+    def test_dynamic_thinking_config_and_cli_override(self) -> None:
+        cfg = load_app_config(DEFAULT_CONFIG_PATH)
+        self.assertTrue(cfg.dynamic_thinking)
+        self.assertEqual(cfg.effort, "low")
+        self.assertEqual(cfg.reasoning_budget, 128)
+        self.assertAlmostEqual(cfg.temperature, 0.1)
+        self.assertAlmostEqual(cfg.thinking_temperature, 0.6)
+        self.assertAlmostEqual(cfg.frequency_penalty, 0.0)
+        self.assertAlmostEqual(cfg.repetition_penalty, 1.0)
+        self.assertIn("dyn_think=True", format_human_config(cfg, DEFAULT_CONFIG_PATH))
+        args = parse_cli_args(["chat", "--no-dynamic-thinking"])
+        hcfg = build_harness_config(args)
+        self.assertFalse(hcfg.dynamic_thinking)
+
 
 if __name__ == "__main__":
     unittest.main()

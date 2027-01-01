@@ -56,6 +56,7 @@ def _add_session_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
         voice_prime_grace_s=cfg.voice_prime_grace_s,
         voice_prime_grace_diff=cfg.voice_prime_grace_diff,
         voice_prime_stale_diff=cfg.voice_prime_stale_diff,
+        min_frame_diff_pct=cfg.min_frame_diff_pct,
     )
     parser.add_argument("--timeout", type=float, default=cfg.timeout_s)
     parser.add_argument("--max-turns", type=int, default=cfg.max_turns)
@@ -73,6 +74,13 @@ def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     parser.add_argument("--repetition-penalty", type=float, default=cfg.repetition_penalty)
     parser.add_argument("--penalty-last-n", type=int, default=cfg.penalty_last_n)
     parser.add_argument("--reasoning-budget", type=int, default=cfg.reasoning_budget)
+    parser.add_argument(
+        "--dynamic-thinking",
+        dest="dynamic_thinking",
+        action="store_true",
+        default=cfg.dynamic_thinking,
+    )
+    parser.add_argument("--no-dynamic-thinking", dest="dynamic_thinking", action="store_false")
     parser.add_argument(
         "--no-grammar", dest="no_grammar", action="store_true", default=not cfg.use_grammar
     )
@@ -176,6 +184,7 @@ def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
         repetition_penalty=args.repetition_penalty,
         penalty_last_n=args.penalty_last_n,
         reasoning_budget_tokens=args.reasoning_budget,
+        dynamic_thinking=args.dynamic_thinking,
         language=args.language,
         double_esc_ms=args.double_esc_ms,
         mouse_override=args.mouse_override,
@@ -189,6 +198,7 @@ def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
         voice_prime_grace_s=args.voice_prime_grace_s,
         voice_prime_grace_diff=args.voice_prime_grace_diff,
         voice_prime_stale_diff=args.voice_prime_stale_diff,
+        min_frame_diff_pct=args.min_frame_diff_pct,
         cursor_park=args.cursor_park,
         windows_click_mode=args.windows_click,
     )

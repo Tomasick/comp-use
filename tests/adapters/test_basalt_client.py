@@ -78,13 +78,17 @@ class _FakeHttpSession:
         url: str,
         json_body: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
-        *,
-        data: bytes | None = None,
-        timeout: Any = None,
+        **kw: Any,
     ) -> _FakeResponse:
-        del timeout
-        parsed: dict[str, Any] = json.loads(data.decode("utf-8")) if data else (json_body or {})
+        data, raw_json = kw.get("data"), kw.get("json")
+        parsed: dict[str, Any] = (
+            json.loads(data.decode("utf-8"))
+            if isinstance(data, bytes)
+            else (raw_json if isinstance(raw_json, dict) else (json_body or {}))
+        )
         self.requests.append(("POST", url, parsed, headers or {}))
+        if url not in self._responses and url.endswith("/tokenize"):
+            return _FakeResponse(json_body={"tokens": [248069]})
         return self._responses[url]
 
 
@@ -157,20 +161,25 @@ class BasaltClientTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
         self.assertNotIn("thinking_temperature", off_think)
-        self.assertEqual(off_think["frequency_penalty"], 0.25)
-        self.assertEqual(off_think["presence_penalty"], 0.1)
-        self.assertEqual(off_think["repetition_penalty"], 1.05)
-        self.assertEqual(off_think["penalty_last_n"], 128)
-
-        on_think = build_chat_payload(
-            "qwen4",
-            "s2",
-            msgs,
-            BasaltRequestOptions(effort="low", thinking_temperature=0.6, frequency_penalty=0.25),
+        self.assertEqual(
+            (off_think["frequency_penalty"], off_think["presence_penalty"]), (0.25, 0.1)
         )
-        self.assertEqual(on_think["thinking_temperature"], 0.6)
-        self.assertEqual(on_think["frequency_penalty"], 0.25)
+        self.assertEqual(
+            (off_think["repetition_penalty"], off_think["penalty_last_n"]), (1.05, 128)
+        )
+        on_opts = BasaltRequestOptions(
+            effort="low", thinking_temperature=0.6, frequency_penalty=0.25
+        )
+        on_think = build_chat_payload("qwen4", "s2", msgs, on_opts)
+        self.assertEqual(
+            (on_think["thinking_temperature"], on_think["frequency_penalty"]), (0.6, 0.25)
+        )
         self.assertEqual(on_think["penalty_last_n"], 64)
+        self.assertNotIn("logit_bias", on_think)
+        b_opts = BasaltRequestOptions(effort="low", logit_bias={"151668": 100.0})
+        self.assertEqual(
+            build_chat_payload("qwen4", "s3", msgs, b_opts)["logit_bias"], {"151668": 100.0}
+        )
 
     async def test_stream_chat_pins_session_and_drains_usage(self) -> None:
         url = "http://127.0.0.1:8080/v1/chat/completions"
@@ -181,31 +190,16 @@ class BasaltClientTest(unittest.IsolatedAsyncioTestCase):
             ),
             b'data: {"choices":[{"delta":{"content":"\xc2\xbb"},"finish_reason":"stop"}]}\n',
             (
-                b"data: "
-                + json.dumps(
-                    {
-                        "choices": [],
-                        "usage": {
-                            "prompt_tokens": 1200,
-                            "completion_tokens": 6,
-                            "prompt_tokens_details": {"cached_tokens": 1150},
-                        },
-                    }
-                ).encode()
-                + b"\n"
+                b'data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":6,'
+                b'"prompt_tokens_details":{"cached_tokens":1150}}}\n'
             ),
             b"data: [DONE]\n",
         ]
         resp = _FakeResponse(lines=lines)
         fake = _FakeHttpSession({url: resp})
         client = BasaltClient(session_id="pin-42", session=cast(aiohttp.ClientSession, fake))
-
-        deltas = [
-            d
-            async for d in client.stream_chat(
-                [{"role": "user", "content": "hi"}], BasaltRequestOptions()
-            )
-        ]
+        opts = BasaltRequestOptions()
+        deltas = [d async for d in client.stream_chat([{"role": "user", "content": "hi"}], opts)]
         self.assertTrue(resp.closed)
         self.assertEqual("".join(d.text for d in deltas), "«click!10,20»")
         self.assertEqual(deltas[-1].cached_tokens, 1150)
@@ -272,6 +266,7 @@ class BasaltClientTest(unittest.IsolatedAsyncioTestCase):
         client = BasaltClient(base, "qwen4", session=cast(aiohttp.ClientSession, fake))
         self.assertEqual(await client.check_health(), 32768)
         await client.clear_cache()
+        self.assertEqual(fake.requests[-1][:3], ("POST", f"{base}/v1/cache/clear", {}))
 
         unloaded = _FakeHttpSession({f"{base}/health": _FakeResponse(json_body={"loaded": False})})
         c2 = BasaltClient(base, "qwen4", session=cast(aiohttp.ClientSession, unloaded))

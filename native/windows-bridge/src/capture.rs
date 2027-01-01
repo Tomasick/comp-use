@@ -321,6 +321,8 @@ mod imp {
         last_sig: HashMap<String, (u64, u32, u32, Option<(u32, u32)>)>,
         last_tiles: HashMap<String, [u64; TILE_COUNT]>,
         cached_raw: HashMap<String, (Vec<u8>, u32, u32)>,
+        probe_roi_baselines: HashMap<String, ((i32, i32, u32), u64)>,
+        pending_roi_changed: HashMap<String, Option<bool>>,
         bmp_buf: Vec<u8>,
         thumb_buf: Vec<u8>,
     }
@@ -334,6 +336,8 @@ mod imp {
                 last_sig: HashMap::new(),
                 last_tiles: HashMap::new(),
                 cached_raw: HashMap::new(),
+                probe_roi_baselines: HashMap::new(),
+                pending_roi_changed: HashMap::new(),
                 bmp_buf: Vec::new(),
                 thumb_buf: Vec::new(),
             }
@@ -391,8 +395,16 @@ mod imp {
                 None
             };
             let prev_roi_hash = focus_px.and_then(|(fx, fy)| {
+                let key = (fx, fy, mode.focus_radius);
+                if let Some(&(saved_key, saved_hash)) = self.probe_roi_baselines.get(&mon.name) {
+                    if saved_key == key {
+                        return Some(saved_hash);
+                    }
+                }
                 let (prev_raw, pw, ph) = self.cached_raw.get(&mon.name)?;
-                Some(fast_roi_hash(prev_raw, *pw, *ph, pw * 4, false, fx, fy, mode.focus_radius))
+                let h = fast_roi_hash(prev_raw, *pw, *ph, pw * 4, false, fx, fy, mode.focus_radius);
+                self.probe_roi_baselines.insert(mon.name.clone(), (key, h));
+                Some(h)
             });
             let grab_start_ns = mono_ns();
             let (raw, src_w, src_h) = if mode.encode_cached {
@@ -437,10 +449,18 @@ mod imp {
                     .get(&mon.name)
                     .map_or(1.0, |prev| tile_diff_ratio(prev, &curr_tiles))
             };
-            let roi_changed = focus_px.map(|(fx, fy)| {
-                let curr = fast_roi_hash(&raw, src_w, src_h, src_w * 4, false, fx, fy, mode.focus_radius);
-                prev_roi_hash.map(|p| p != curr).unwrap_or(changed)
-            });
+            let roi_changed = if mode.encode_cached {
+                self.pending_roi_changed.remove(&mon.name).flatten()
+            } else {
+                let rc = focus_px.map(|(fx, fy)| {
+                    let curr = fast_roi_hash(&raw, src_w, src_h, src_w * 4, false, fx, fy, mode.focus_radius);
+                    prev_roi_hash.map(|p| p != curr).unwrap_or(changed)
+                });
+                if mode.probe_only {
+                    self.pending_roi_changed.insert(mon.name.clone(), rc);
+                }
+                rc
+            };
             let mut encode_start_ns = 0i64;
             let mut encode_dur_ns = 0i64;
             let mut path = None;
@@ -480,6 +500,8 @@ mod imp {
                 encode_dur_ns = (mono_ns() - encode_start_ns).max(0);
                 self.last_sig.insert(mon.name.clone(), sig);
                 self.last_tiles.insert(mon.name.clone(), curr_tiles);
+                self.probe_roi_baselines.remove(&mon.name);
+                self.pending_roi_changed.remove(&mon.name);
             }
             Ok(CaptureOutput {
                 path,

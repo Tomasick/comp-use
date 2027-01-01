@@ -58,9 +58,10 @@ class AppConfig:
     basalt_auto_start: bool = True
     basalt_extra_path: tuple[str, ...] = ()
     effort: str = "low"
-    reasoning_budget: int = 512
+    reasoning_budget: int = 128
+    dynamic_thinking: bool = True
     use_grammar: bool = True
-    temperature: float = 0.0
+    temperature: float = 0.1
     thinking_temperature: float = 0.6
     frequency_penalty: float = 0.0
     presence_penalty: float = 0.0
@@ -80,6 +81,7 @@ class AppConfig:
     voice_prime_grace_s: float = 2.5
     voice_prime_grace_diff: float = 0.35
     voice_prime_stale_diff: float = 0.05
+    min_frame_diff_pct: float = 0.03
     cursor_park: str = "direct"
     windows_click_mode: str = "mouse"
     hud_enabled: bool = False
@@ -155,6 +157,11 @@ def _validate(cfg: AppConfig) -> AppConfig:
     for field_name, val, allowed in checks:
         if val not in allowed:
             raise ValueError(f"invalid {field_name}={val!r}; expected one of {sorted(allowed)}")
+    if not (0.0 <= cfg.min_frame_diff_pct <= 1.0):
+        raise ValueError(
+            f"invalid [session].min_frame_diff_pct={cfg.min_frame_diff_pct!r}; "
+            "expected a value in 0.0..1.0"
+        )
     return cfg
 
 
@@ -184,9 +191,10 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
     mdl, ses = _section(data, "model"), _section(data, "session")
     return {
         "effort": str(mdl.get("effort", "low")).strip().lower(),
-        "reasoning_budget": int(mdl.get("reasoning_budget", 512)),
+        "reasoning_budget": int(mdl.get("reasoning_budget", 128)),
+        "dynamic_thinking": bool(mdl.get("dynamic_thinking", True)),
         "use_grammar": bool(mdl.get("use_grammar", True)),
-        "temperature": float(mdl.get("temperature", 0.0)),
+        "temperature": float(mdl.get("temperature", 0.1)),
         "thinking_temperature": float(mdl.get("thinking_temperature", 0.6)),
         "frequency_penalty": float(mdl.get("frequency_penalty", 0.0)),
         "presence_penalty": float(mdl.get("presence_penalty", 0.0)),
@@ -206,6 +214,7 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
         "voice_prime_grace_s": float(ses.get("voice_prime_grace_s", 2.5)),
         "voice_prime_grace_diff": float(ses.get("voice_prime_grace_diff", 0.35)),
         "voice_prime_stale_diff": float(ses.get("voice_prime_stale_diff", 0.05)),
+        "min_frame_diff_pct": float(ses.get("min_frame_diff_pct", 0.03)),
         "cursor_park": str(ses.get("cursor_park", "direct")).strip().lower(),
         "windows_click_mode": str(ses.get("windows_click_mode", "mouse")).strip().lower(),
     }

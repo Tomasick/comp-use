@@ -11,8 +11,12 @@ from core.types import HarnessConfig
 from engine.pacer import SettlePlan
 from engine.settle import (
     FAST_EXIT_DIFF_PCT,
+    ChangeFilter,
     cancellable_sleep,
     compute_settle_plan,
+    cursor_did_move,
+    is_significant_change,
+    settle_desktop,
     wait_for_settled_frame,
 )
 
@@ -22,6 +26,10 @@ class _FakeFrame:
     seq: int
     changed: bool
     changed_pct: float | None = None
+    roi_changed: bool | None = None
+    pointer: tuple[int, int] | None = None
+    path: str | None = None
+    thumb_path: str | None = None
 
 
 class SettleTimingTest(unittest.IsolatedAsyncioTestCase):
@@ -232,6 +240,51 @@ class SettleTimingTest(unittest.IsolatedAsyncioTestCase):
         )
         assert res_at is not None
         self.assertEqual(at_counts, [1, 1])
+
+    def test_cursor_did_move_and_is_significant_change(self) -> None:
+        self.assertFalse(cursor_did_move(None, (10, 20)))
+        self.assertFalse(cursor_did_move((10, 20), (12, 19)))
+        self.assertTrue(cursor_did_move((10, 20), (13, 20)))
+        self.assertFalse(is_significant_change(_FakeFrame(1, False, 1.0, True)))
+        self.assertTrue(is_significant_change(_FakeFrame(1, True, 0.007, False), cursor_moved=True))
+        self.assertTrue(is_significant_change(_FakeFrame(1, True, 0.007, True)))
+        self.assertFalse(is_significant_change(_FakeFrame(1, True, 0.014, False)))
+        self.assertTrue(is_significant_change(_FakeFrame(1, True, 0.03, False)))
+        self.assertTrue(is_significant_change(_FakeFrame(1, True, 0.007, None)))
+        self.assertTrue(is_significant_change(_FakeFrame(1, True, None, False)))
+
+    async def test_settle_desktop_filters_noisy_roi_and_skips_encode(self) -> None:
+        encoded = 0
+
+        class _NoisyDesktop:
+            def capture(self, **kwargs: object) -> _FakeFrame:
+                nonlocal encoded
+                if kwargs.get("encode_cached"):
+                    encoded += 1
+                    return _FakeFrame(99, True, 0.014, False, (50, 50), "x.bmp", "t.bmp")
+                return _FakeFrame(1, True, 0.014, False, (50, 50))
+
+        now = 0.0
+
+        def _clock() -> float:
+            nonlocal now
+            now += 100.0
+            return now
+
+        plan = compute_settle_plan("«click!50,50»", HarnessConfig(settle_ms=1, click_settle_ms=50))
+        flt = ChangeFilter(min_diff_pct=0.03, last_sent_pointer=(50, 50), focus_radius=32)
+        res = await settle_desktop(
+            _NoisyDesktop(),  # type: ignore[arg-type]
+            asyncio.Event(),
+            plan,
+            clock_ms=_clock,
+            focus=(50, 50),
+            change_filter=flt,
+        )
+        assert res is not None
+        self.assertFalse(res.changed)
+        self.assertIsNone(res.path)
+        self.assertEqual(encoded, 0)
 
 
 if __name__ == "__main__":

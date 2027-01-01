@@ -19,7 +19,7 @@ class CapturedFrame:
     monitor: MonitorGeometry
     box: LetterboxSpec
     trace: dict[str, Any] | None = None
-    image_tokens: int = 1296
+    image_tokens: int = 1008
     thumb_path: str | None = None
     thumb_tokens: int = 144
     roi_changed: bool | None = None

@@ -108,19 +108,20 @@ class HarnessConfig:
 
     basalt_url: str = "http://127.0.0.1:8080"
     basalt_model: str = "qwen4"
-    canvas_w: int = 1536
-    canvas_h: int = 864
-    active_w: int = 1536
-    active_h: int = 864
+    canvas_w: int = 1344
+    canvas_h: int = 768
+    active_w: int = 1344
+    active_h: int = 768
     use_grammar: bool = True
     effort: str = "low"
-    temperature: float = 0.0
+    temperature: float = 0.1
     thinking_temperature: float | None = 0.6
     frequency_penalty: float = 0.0
     presence_penalty: float = 0.0
     repetition_penalty: float = 1.0
     penalty_last_n: int = 64
-    reasoning_budget_tokens: int = 512
+    reasoning_budget_tokens: int = 128
+    dynamic_thinking: bool = True
     language: str = "en"
     min_press_gap_ms: int = 90
     repeat_cooldown_ms: int = 450
@@ -143,5 +144,7 @@ class HarnessConfig:
     voice_prime_grace_s: float = 2.5
     voice_prime_grace_diff: float = 0.35
     voice_prime_stale_diff: float = 0.05
+    min_frame_diff_pct: float = 0.03
+    focus_radius: int = 32
     cursor_park: str = "direct"
     windows_click_mode: str = "mouse"

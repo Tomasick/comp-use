@@ -97,7 +97,7 @@ def build_request_options(config: HarnessConfig, grammar: str | None) -> BasaltR
     """Build Basalt request options matching the active harness config."""
     thinking = config.effort != "off"
     return BasaltRequestOptions(
-        max_tokens=1024 if thinking else 256,
+        max_tokens=256 if not thinking else 1024,
         temperature=config.temperature,
         effort=config.effort,
         grammar=grammar,

@@ -30,7 +30,7 @@ flowchart LR
 
     subgraph L0["Слой 0: src/core (Python stdlib)"]
         TY["types.py + semantic_types.py"]
-        CO["coords.py (norm 0..1000 <-> 1536x864)"]
+        CO["coords.py (norm 0..1000 <-> 1344x768)"]
         RI["ril_reader.py + ril_program.py"]
         GR["grammar.py + prompt.py"]
         MC["memory.py + memory_distill.py"]
@@ -70,7 +70,7 @@ flowchart LR
 ### Слой 0 — `src/core/` (чистый Python stdlib, 0 внешних зависимостей)
 | Файл | Назначение |
 | --- | --- |
-| `types.py` | Frozen slotted модели: `MonitorGeometry`, `LetterboxSpec`, `LogicalPoint`, `RilEvent`/`RilText`/`RilBad`, `HarnessConfig` (`reasoning_budget_tokens = 512`) |
+| `types.py` | Frozen slotted модели: `MonitorGeometry`, `LetterboxSpec`, `LogicalPoint`, `RilEvent`/`RilText`/`RilBad`, `HarnessConfig` (`reasoning_budget_tokens = 128`, `temperature = 0.1`, `thinking_temperature = 0.6`, `dynamic_thinking = True`) |
 | `semantic_types.py` | Типы и нормализатор семантического роутера (`GoalStatus`, `RouteDecision`, `SplitResult`, `RouteResult`, `normalize_split_words()`) |
 | `coords.py` | `COORD_MAX = 1000`, `compute_letterbox()`, `model_to_logical()`, `logical_to_model()`, `validate_step_coords()`, `check_pointer_ready()` |
 | `memory.py` | Модели 3-уровневой памяти (`BakedMemoryState`, `MemoryLedger`, `BakedEpisode`), санитизация и детерминированный `prefilter_hot_tail()` (фрагменты `type!"..."`, `No-effect actions:`, `Errors:`, `;note!`) |
@@ -114,9 +114,10 @@ flowchart LR
 | `gc_tracker.py` | `GcPauseTracker` — трекинг пауз `gc.callbacks` внутри `TurnTrace` |
 | `hud_format.py` | Русские подписи `describe_step()`, `extract_step_cursor()`, `extract_scroll_dir()`, `extract_message_prefix()` |
 | `hud_emit.py` | `TurnHudTracker` с нормализацией `LetterboxSpec` в `0..1000` и неблокирующие эмиттеры |
-| `settle.py` | `cancellable_sleep()`, `adjust_plan_for_elapsed()`, `extract_focus_point()`, `wait_for_settled_frame()` (двухрежимный polling: `first_change` с fast-exit по `FAST_EXIT_DIFF_PCT = 0.03` и `stabilize` для `scroll!`/`drag!`) |
+| `settle.py` | `cancellable_sleep()`, `adjust_plan_for_elapsed()`, `extract_focus_point()`, `cursor_did_move()`, `is_significant_change()`, `wait_for_settled_frame()` (двухрежимный polling: `first_change` с fast-exit по `FAST_EXIT_DIFF_PCT = 0.03`, фильтрация шума по `roi_changed` + `min_frame_diff_pct`, и `stabilize` для `scroll!`/`drag!`) |
 | `pacer.py` | Единый `PacingProfile` + `ActionPacer` (`min_press_gap_ms=90`, анти-дубль `repeat_cooldown_ms=450`, матрица `SettlePlan`: `first_change` для кликов/клавиш/move/type, `stabilize` для `scroll!`/`drag!`) |
 | `memory_rebake.py` | `IdleMemoryManager` — VAD- и task-aware Level-2 warmup (`12 s`), двухветочный Level-3 ребейк (3A idle `60 s` / 3B hard debounce `4 s`, 2 свёрнутых хода хвоста, `DISTILL_MAX_TOKENS = 2048`) и аварийный клапан на 70% окна |
+| `thinking_policy.py` | `DynamicThinkingPolicy`, `ThinkingDecision`, `is_pointer_no_effect()` — подавление `<think>` на повторном прицельном ходе через `logit_bias` на `</think>` без сброса KV-кэша (кап `max_sniper_streak = 2`, сброс на новом вводе или изменении UI) |
 | `turn_prep.py` | `StampState`, `validate_runtime_step()`, `build_turn_stamp()`, `build_history_turn()`, `record_stream_delta()`, `resolve_completion()`, `maybe_abort_loop()` |
 | `turn_trace.py` | `compute_prefix_hash()`, `finalize_turn_trace()`, `finish_turn_artifacts()` |
 | `session.py` | `AgentSession` — DI через порты, `ActionPacer`, потоковый цикл RIL, чистый дочит SSE до `[DONE]` |
@@ -170,9 +171,9 @@ flowchart LR
 
 ### 1. Захват экрана без JPEG и base64
 - Basalt в `basalt/serve/engine/vision.py` пропускает несжатый 24-bit BMP (`b"BM"`) без Pillow/перекодировки и на `127.0.0.1` читает локальные пути напрямую.
-- `wayland-bridge` снимает кадр через `wlr-screencopy` в переиспользуемый `wl_shm`-буфер (~15–20 мс на `2560×1440`), сравнивает 64-битный хэш (при неизменном экране возвращает `changed: false` без записи BMP) и пишет готовый чистый `1536×864` BMP (3 981 366 байт) в кольцевой буфер `/dev/shm/comp-use-bridge-<pid>/`.
+- `wayland-bridge` снимает кадр через `wlr-screencopy` в переиспользуемый `wl_shm`-буфер (~15–20 мс на `2560×1440`), сравнивает 64-битный хэш (при неизменном экране возвращает `changed: false` без записи BMP) и пишет готовый чистый `1344×768` BMP в кольцевой буфер `/dev/shm/comp-use-bridge-<pid>/`.
 
-### 2. Нативная шкала Qwen4 `0..1000 × 0..1000` и чистый кадр `1536×864`
+### 2. Нативная шкала Qwen4 `0..1000 × 0..1000` и чистый кадр `1344×768`
 - **Жёсткий инвариант:** все координаты модели (`click!`, `right!`, `drag!`, `scroll!`, а также `pointer` в служебном штампе кадра) передаются строго в **нативной нормализованной шкале Qwen4 `0..1000 × 0..1000`** (`COORD_MAX = 1000`). **Запрещено** просить модель выдавать пиксельные координаты, добавлять чёрные полосы/линейки к кадру или рисовать жёлтые координатные сетки поверх изображения.
 - **Почему:** Qwen4 обучена предсказывать координаты как долю всего переданного изображения. Любая чёрная линейка сдвигает все предсказания на долю её толщины, а жёлтая сетка с подписями игнорируется моделью. Даже на чистом `1280×720` требование пикселей вызывает периодические «срывы» в `0..1000`.
 - **Результаты локального бенчмарка Basalt (`qwen4`, `temperature=0.0`, `effort=low`, `reasoning_budget=256`, реальные мелкие цели):**
@@ -185,8 +186,8 @@ flowchart LR
 | Чистый `1280×720` (пиксели) | `13/15` (86.7%) | `4.5 px` | `4.0 px` | `1.0 px` | Срывается в `0..1000` (напр. e-commerce card: `397` вместо `508`) |
 | **Чистый `1280×720` + нативная `0..1000 × 0..1000`** | **`15/15` (100.0%)** | **`3.0 px`** | **`2.0 px`** | **`1.0 px`** | **100% попаданий на всех 15 реальных мелких целях** |
 
-- **Чистый full-bleed кадр и кратность ViT:** основной кадр **`1536×864`** (`48×27 = 1296` ViT-токенов, точные `16:9` и кратность `QWEN4_VIT_FACTOR = 32`, `0%` ресемплинга в `basalt-vision`; ранее `1280×720` некратно `32` по высоте и сжималось в Basalt до `1280×704`).
-- **Мультимониторность Hyprland:** `model_to_logical()` зажимает координаты в активную область `1536×864`, переводит в логический размер монитора (`physical / scale`) и прибавляет смещение `(monitor.x, monitor.y)`.
+- **Чистый full-bleed кадр и кратность ViT:** основной кадр **`1344×768`** (`42×24 = 1008` ViT-токенов, кратность `QWEN4_VIT_FACTOR = 32`, `0%` ресемплинга в `basalt-vision`; для 16:9-мониторов действует full-bleed snap с допуском `3%`, разница пропорций `1.59%`).
+- **Мультимониторность Hyprland:** `model_to_logical()` зажимает координаты в активную область `1344×768`, переводит в логический размер монитора (`physical / scale`) и прибавляет смещение `(monitor.x, monitor.y)`.
 - Позиционирование курсора идёт через Lua-диспетчер Hyprland 0.57+: `dispatch hl.dsp.cursor.move({ x = X, y = Y })` (проверено на двухмониторной L-конфигурации `HDMI-A-1 (0,180)` + `DP-1 (1920,0)`).
 
 ### 3. Ввод текста и 2-групповая раскладка `US + RU`

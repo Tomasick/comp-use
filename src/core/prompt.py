@@ -153,10 +153,9 @@ Page is still loading right after clicking a link → «noop!»"""
 _THINKING_HINT = (
     "\n\n# Thinking\n"
     '<think> is erased on compaction — save durable facts via ;note!"fact". '
-    "Your native visual coordinates are already 0..1000: NEVER convert, divide, or rescale them "
-    "in <think> (no x/W*1000 or y/H*1000). "
-    "In 1–2 short sentences: state what changed (comparing red (+) to the target center on both X "
-    "left/right and Y up/down), your current goal, and the exact next action."
+    "Think in 1–2 short sentences about WHAT changed (and whether red (+) missed "
+    "left/right/up/down) and WHAT to do next, never WHERE: positions are written directly "
+    "into «...», never worked out or mentioned as X,Y numbers in <think>."
 )
 
 

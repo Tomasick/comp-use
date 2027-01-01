@@ -6,8 +6,9 @@ from core.types import LetterboxSpec, LogicalPoint, MonitorGeometry, RilEvent, R
 
 COORD_MAX = 1000
 QWEN4_VIT_FACTOR = 32
-DEFAULT_CANVAS_W = 1536
-DEFAULT_CANVAS_H = 864
+DEFAULT_CANVAS_W = 1344
+DEFAULT_CANVAS_H = 768
+FULL_BLEED_ASPECT_TOL = 0.03
 _ONE_POINT_EVENTS = frozenset(
     {"click", "right", "middle", "double", "triple", "move", "mousedown", "mouseup"}
 )
@@ -24,8 +25,8 @@ def compute_letterbox(
 ) -> LetterboxSpec:
     """Fit a monitor's logical frame into `active_w x active_h` inside a 16-aligned canvas.
 
-    For 16:9 monitors with the defaults (1536x864), the desktop fills the entire canvas
-    edge-to-edge (`pad_x == pad_y == 0`) with uniform scaling (`scale_x == scale_y`).
+    For 16:9 monitors with the defaults (1344x768, 1.59% aspect delta), snaps to full-bleed
+    edge-to-edge (`pad_x == pad_y == 0`) with zero black bars.
     """
     eff_active_w = target_w if active_w is None else active_w
     eff_active_h = target_h if active_h is None else active_h
@@ -37,8 +38,13 @@ def compute_letterbox(
         raise ValueError(f"active_h ({eff_active_h}) must be in 1..{target_h}")
 
     scale = min(eff_active_w / monitor.logical_w, eff_active_h / monitor.logical_h)
-    content_w = max(1, min(eff_active_w, round(monitor.logical_w * scale)))
-    content_h = max(1, min(eff_active_h, round(monitor.logical_h * scale)))
+    src_aspect = monitor.logical_w / monitor.logical_h
+    dst_aspect = eff_active_w / eff_active_h
+    if abs((src_aspect / dst_aspect) - 1.0) <= FULL_BLEED_ASPECT_TOL:
+        content_w, content_h = eff_active_w, eff_active_h
+    else:
+        content_w = max(1, min(eff_active_w, round(monitor.logical_w * scale)))
+        content_h = max(1, min(eff_active_h, round(monitor.logical_h * scale)))
     pad_x = (eff_active_w - content_w) // 2
     pad_y = (eff_active_h - content_h) // 2
     return LetterboxSpec(

@@ -68,9 +68,17 @@ impl LetterboxParams {
     ) -> Self {
         let aw = active_w.clamp(1, canvas_w);
         let ah = active_h.clamp(1, canvas_h);
-        let scale = (aw as f64 / src_w.max(1) as f64).min(ah as f64 / src_h.max(1) as f64);
-        let content_w = ((src_w as f64 * scale).round() as u32).clamp(1, aw);
-        let content_h = ((src_h as f64 * scale).round() as u32).clamp(1, ah);
+        let src_aspect = src_w.max(1) as f64 / src_h.max(1) as f64;
+        let dst_aspect = aw as f64 / ah as f64;
+        let (content_w, content_h) = if ((src_aspect / dst_aspect) - 1.0).abs() <= 0.03 {
+            (aw, ah)
+        } else {
+            let scale = (aw as f64 / src_w.max(1) as f64).min(ah as f64 / src_h.max(1) as f64);
+            (
+                ((src_w as f64 * scale).round() as u32).clamp(1, aw),
+                ((src_h as f64 * scale).round() as u32).clamp(1, ah),
+            )
+        };
         Self {
             canvas_w,
             canvas_h,
@@ -304,19 +312,21 @@ fn set_bmp_pixel(out: &mut [u8], width: u32, height: u32, row_stride: usize, x: 
     }
 }
 
-/// Draw a bright red crosshair (`+`) with a dark outline at the active cursor canvas position.
+/// Draw a high-contrast 19x19 bright red crosshair (`+`) with a crisp white outline and center pixel.
 pub fn draw_cursor_hotspot(out: &mut [u8], width: u32, height: u32, cx: u32, cy: u32) {
     let row_stride = ((width as usize) * 3 + 3) & !3;
     let (ix, iy) = (cx as i32, cy as i32);
-    for d in -9i32..=9 {
-        for off in -1i32..=1 {
-            set_bmp_pixel(out, width, height, row_stride, ix + d, iy + off, (0, 0, 0));
-            set_bmp_pixel(out, width, height, row_stride, ix + off, iy + d, (0, 0, 0));
+    for d in -10i32..=10 {
+        for off in -2i32..=2 {
+            set_bmp_pixel(out, width, height, row_stride, ix + d, iy + off, (255, 255, 255));
+            set_bmp_pixel(out, width, height, row_stride, ix + off, iy + d, (255, 255, 255));
         }
     }
-    for d in -8i32..=8 {
-        set_bmp_pixel(out, width, height, row_stride, ix + d, iy, (32, 32, 255));
-        set_bmp_pixel(out, width, height, row_stride, ix, iy + d, (32, 32, 255));
+    for d in -9i32..=9 {
+        for off in -1i32..=1 {
+            set_bmp_pixel(out, width, height, row_stride, ix + d, iy + off, (0, 40, 255));
+            set_bmp_pixel(out, width, height, row_stride, ix + off, iy + d, (0, 40, 255));
+        }
     }
     set_bmp_pixel(out, width, height, row_stride, ix, iy, (255, 255, 255));
 }
@@ -381,13 +391,19 @@ pub fn encode_thumb_bmp(
     }
 }
 
-/// Draw a compact 5px-radius red crosshair (`+`) suitable for small history thumbnails.
+/// Draw a compact 5px-radius red crosshair (`+`) with a white halo for history thumbnails.
 pub fn draw_cursor_hotspot_small(out: &mut [u8], width: u32, height: u32, cx: u32, cy: u32) {
     let row_stride = ((width as usize) * 3 + 3) & !3;
     let (ix, iy) = (cx as i32, cy as i32);
+    for d in -6i32..=6 {
+        for off in -1i32..=1 {
+            set_bmp_pixel(out, width, height, row_stride, ix + d, iy + off, (255, 255, 255));
+            set_bmp_pixel(out, width, height, row_stride, ix + off, iy + d, (255, 255, 255));
+        }
+    }
     for d in -5i32..=5 {
-        set_bmp_pixel(out, width, height, row_stride, ix + d, iy, (32, 32, 255));
-        set_bmp_pixel(out, width, height, row_stride, ix, iy + d, (32, 32, 255));
+        set_bmp_pixel(out, width, height, row_stride, ix + d, iy, (0, 40, 255));
+        set_bmp_pixel(out, width, height, row_stride, ix, iy + d, (0, 40, 255));
     }
     set_bmp_pixel(out, width, height, row_stride, ix, iy, (255, 255, 255));
 }
@@ -514,6 +530,28 @@ mod tests {
     }
 
     #[test]
+    fn draw_cursor_hotspot_paints_white_outline_red_core_and_clips() {
+        let (w, h) = (32u32, 24u32);
+        let stride = ((w as usize) * 3 + 3) & !3;
+        let mut bmp = vec![10u8; BMP_HEADER_LEN + stride * h as usize];
+        draw_cursor_hotspot(&mut bmp, w, h, 16, 12);
+        let get_px = |buf: &[u8], x: u32, y: u32| -> [u8; 3] {
+            let r = (h - 1 - y) as usize;
+            let o = BMP_HEADER_LEN + r * stride + x as usize * 3;
+            [buf[o], buf[o + 1], buf[o + 2]]
+        };
+        assert_eq!(get_px(&bmp, 16, 12), [255, 255, 255]);
+        assert_eq!(get_px(&bmp, 16 + 9, 12), [0, 40, 255]);
+        assert_eq!(get_px(&bmp, 16, 12 - 9), [0, 40, 255]);
+        assert_eq!(get_px(&bmp, 16 + 10, 12), [255, 255, 255]);
+        assert_eq!(get_px(&bmp, 16 + 5, 12 + 2), [255, 255, 255]);
+        assert_eq!(get_px(&bmp, 16 + 5, 12 + 3), [10, 10, 10]);
+        draw_cursor_hotspot(&mut bmp, w, h, 0, 0);
+        assert_eq!(get_px(&bmp, 0, 0), [255, 255, 255]);
+        assert_eq!(get_px(&bmp, 4, 0), [0, 40, 255]);
+    }
+
+    #[test]
     fn fast_tile_hashes_measures_localized_change_and_insets() {
         let (w, h) = (64u32, 36u32);
         let stride = w * 4;
@@ -540,5 +578,13 @@ mod tests {
         let inv_base = fast_tile_hashes(&src, w, h, stride, true, 0, 0);
         let inv_one = fast_tile_hashes(&inv, w, h, stride, true, 0, 0);
         assert!((tile_diff_ratio(&inv_base, &inv_one) - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn letterbox_snaps_16_9_to_full_bleed_and_pads_ultrawide() {
+        let fb = LetterboxParams::compute(2560, 1440, 1344, 768, 1344, 768);
+        assert_eq!((fb.content_w, fb.content_h, fb.pad_x, fb.pad_y), (1344, 768, 0, 0));
+        let uw = LetterboxParams::compute(3440, 1440, 1344, 768, 1344, 768);
+        assert!(uw.pad_y > 0);
     }
 }

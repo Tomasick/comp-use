@@ -101,9 +101,17 @@ impl LetterboxParams {
     ) -> Self {
         let aw = active_w.clamp(1, canvas_w);
         let ah = active_h.clamp(1, canvas_h);
-        let scale = (aw as f64 / src_w.max(1) as f64).min(ah as f64 / src_h.max(1) as f64);
-        let content_w = ((src_w as f64 * scale).round() as u32).clamp(1, aw);
-        let content_h = ((src_h as f64 * scale).round() as u32).clamp(1, ah);
+        let src_aspect = src_w.max(1) as f64 / src_h.max(1) as f64;
+        let dst_aspect = aw as f64 / ah as f64;
+        let (content_w, content_h) = if ((src_aspect / dst_aspect) - 1.0).abs() <= 0.03 {
+            (aw, ah)
+        } else {
+            let scale = (aw as f64 / src_w.max(1) as f64).min(ah as f64 / src_h.max(1) as f64);
+            (
+                ((src_w as f64 * scale).round() as u32).clamp(1, aw),
+                ((src_h as f64 * scale).round() as u32).clamp(1, ah),
+            )
+        };
         Self {
             canvas_w,
             canvas_h,
@@ -499,37 +507,36 @@ fn apply_unsharp_mask(out: &mut [u8], box_cfg: LetterboxParams, row_stride: usiz
     }
 }
 
-/// Draw a high-contrast 13x13 bright red crosshair (`+`) at the exact cursor hotspot `(cx, cy)`.
+/// Draw a high-contrast 19x19 bright red crosshair (`+`) with a crisp white outline and center pixel.
 pub fn draw_cursor_hotspot(out: &mut [u8], box_cfg: LetterboxParams, cx: u32, cy: u32) {
     let row_stride = ((box_cfg.canvas_w as usize * 3) + 3) & !3;
-    let x_min = box_cfg.pad_x;
-    let x_max = box_cfg.pad_x + box_cfg.content_w;
-    let y_min = box_cfg.pad_y;
-    let y_max = box_cfg.pad_y + box_cfg.content_h;
-    let paint = |buf: &mut [u8], px: u32, py: u32| {
+    let x_min = box_cfg.pad_x as i32;
+    let x_max = (box_cfg.pad_x + box_cfg.content_w) as i32;
+    let y_min = box_cfg.pad_y as i32;
+    let y_max = (box_cfg.pad_y + box_cfg.content_h) as i32;
+    let paint = |buf: &mut [u8], px: i32, py: i32, bgr: (u8, u8, u8)| {
         if px >= x_min && px < x_max && py >= y_min && py < y_max {
-            let bmp_row = (box_cfg.canvas_h - 1 - py) as usize;
+            let bmp_row = (box_cfg.canvas_h - 1 - py as u32) as usize;
             let off = BMP_HEADER_LEN + bmp_row * row_stride + px as usize * 3;
-            buf[off] = 32;
-            buf[off + 1] = 32;
-            buf[off + 2] = 255;
+            buf[off] = bgr.0;
+            buf[off + 1] = bgr.1;
+            buf[off + 2] = bgr.2;
         }
     };
-    paint(out, cx, cy);
-    for d in 1u32..=6 {
-        if let Some(px) = cx.checked_sub(d) {
-            paint(out, px, cy);
-        }
-        if let Some(px) = cx.checked_add(d) {
-            paint(out, px, cy);
-        }
-        if let Some(py) = cy.checked_sub(d) {
-            paint(out, cx, py);
-        }
-        if let Some(py) = cy.checked_add(d) {
-            paint(out, cx, py);
+    let (ix, iy) = (cx as i32, cy as i32);
+    for d in -10i32..=10 {
+        for off in -2i32..=2 {
+            paint(out, ix + d, iy + off, (255, 255, 255));
+            paint(out, ix + off, iy + d, (255, 255, 255));
         }
     }
+    for d in -9i32..=9 {
+        for off in -1i32..=1 {
+            paint(out, ix + d, iy + off, (0, 40, 255));
+            paint(out, ix + off, iy + d, (0, 40, 255));
+        }
+    }
+    paint(out, ix, iy, (255, 255, 255));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -897,38 +904,40 @@ mod tests {
     #[test]
     fn cursor_hotspot_draws_crosshair_and_clips_edges() {
         let cfg = LetterboxParams {
-            canvas_w: 16,
-            canvas_h: 16,
-            content_w: 16,
-            content_h: 14,
+            canvas_w: 32,
+            canvas_h: 32,
+            content_w: 32,
+            content_h: 28,
             pad_x: 0,
             pad_y: 0,
         };
-        let row_stride = ((16 * 3) + 3) & !3;
-        let mut bmp = vec![10u8; BMP_HEADER_LEN + row_stride * 16];
-        draw_cursor_hotspot(&mut bmp, cfg, 8, 7);
+        let row_stride = ((32 * 3) + 3) & !3;
+        let mut bmp = vec![10u8; BMP_HEADER_LEN + row_stride * 32];
+        draw_cursor_hotspot(&mut bmp, cfg, 16, 14);
         let get_px = |buf: &[u8], x: u32, y: u32| -> [u8; 3] {
             let r = (cfg.canvas_h - 1 - y) as usize;
             let o = BMP_HEADER_LEN + r * row_stride + x as usize * 3;
             [buf[o], buf[o + 1], buf[o + 2]]
         };
-        let red = [32, 32, 255];
-        assert_eq!(get_px(&bmp, 8, 7), red);
-        for d in 1u32..=6 {
-            assert_eq!(get_px(&bmp, 8 - d, 7), red);
-            assert_eq!(get_px(&bmp, 8 + d, 7), red);
-            assert_eq!(get_px(&bmp, 8, 7 - d), red);
-            assert_eq!(get_px(&bmp, 8, 7 + d), red);
+        let red = [0, 40, 255];
+        let white = [255, 255, 255];
+        assert_eq!(get_px(&bmp, 16, 14), white);
+        for d in 1u32..=9 {
+            assert_eq!(get_px(&bmp, 16 - d, 14), red);
+            assert_eq!(get_px(&bmp, 16 + d, 14), red);
+            assert_eq!(get_px(&bmp, 16, 14 - d), red);
+            assert_eq!(get_px(&bmp, 16, 14 + d), red);
         }
-        assert_eq!(get_px(&bmp, 7, 6), [10, 10, 10]);
-        assert_eq!(get_px(&bmp, 9, 8), [10, 10, 10]);
+        assert_eq!(get_px(&bmp, 16 + 10, 14), white);
+        assert_eq!(get_px(&bmp, 16 + 5, 14 + 2), white);
+        assert_eq!(get_px(&bmp, 16 + 5, 14 + 3), [10, 10, 10]);
 
         // Edge clipping must not panic or paint padding rows.
         draw_cursor_hotspot(&mut bmp, cfg, 0, 0);
-        draw_cursor_hotspot(&mut bmp, cfg, 15, 13);
-        assert_eq!(get_px(&bmp, 0, 0), red);
-        assert_eq!(get_px(&bmp, 15, 13), red);
-        assert_eq!(get_px(&bmp, 15, 14), [10, 10, 10]);
+        draw_cursor_hotspot(&mut bmp, cfg, 31, 27);
+        assert_eq!(get_px(&bmp, 0, 0), white);
+        assert_eq!(get_px(&bmp, 31, 27), white);
+        assert_eq!(get_px(&bmp, 31, 28), [10, 10, 10]);
     }
 
     #[test]
@@ -1073,5 +1082,13 @@ mod tests {
             let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
             println!("BENCH {sw}x{sh}->1536x864 avg={avg_ms:.2}ms");
         }
+    }
+
+    #[test]
+    fn letterbox_snaps_16_9_to_full_bleed_and_pads_ultrawide() {
+        let fb = LetterboxParams::compute(2560, 1440, 1344, 768, 1344, 768);
+        assert_eq!((fb.content_w, fb.content_h, fb.pad_x, fb.pad_y), (1344, 768, 0, 0));
+        let uw = LetterboxParams::compute(3440, 1440, 1344, 768, 1344, 768);
+        assert!(uw.pad_y > 0);
     }
 }

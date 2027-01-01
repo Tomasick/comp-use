@@ -21,8 +21,8 @@ class CoordsTest(unittest.TestCase):
         for w, h in ((1920, 1080), (2560, 1440), (3840, 2160)):
             mon = MonitorGeometry(name="HDMI-A-1", physical_w=w, physical_h=h)
             box = compute_letterbox(mon)
-            self.assertEqual((box.canvas_w, box.canvas_h), (1536, 864))
-            self.assertEqual((box.content_w, box.content_h), (1536, 864))
+            self.assertEqual((box.canvas_w, box.canvas_h), (1344, 768))
+            self.assertEqual((box.content_w, box.content_h), (1344, 768))
             self.assertEqual((box.pad_x, box.pad_y), (0, 0))
 
     def test_out_of_range_clamps_to_last_logical_pixel(self) -> None:
@@ -79,7 +79,7 @@ class CoordsTest(unittest.TestCase):
         cfg = HarnessConfig()
         self.assertEqual(
             (cfg.canvas_w, cfg.canvas_h, cfg.active_w, cfg.active_h),
-            (1536, 864, 1536, 864),
+            (1344, 768, 1344, 768),
         )
         self.assertEqual((DEFAULT_CANVAS_W % 32, DEFAULT_CANVAS_H % 32), (0, 0))
         self.assertGreaterEqual(cfg.reasoning_budget_tokens, 0)

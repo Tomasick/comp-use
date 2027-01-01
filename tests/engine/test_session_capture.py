@@ -93,7 +93,7 @@ class SessionCaptureDedupTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(desktop.force_calls, [True, False])
         self.assertTrue(res1.turns[0].frame_changed)
-        self.assertEqual(res1.traces[0]["meta"]["n_vis_tokens"], 1296)
+        self.assertEqual(res1.traces[0]["meta"]["n_vis_tokens"], 1008)
         self.assertFalse(res2.turns[0].frame_changed)
         self.assertEqual(res2.traces[0]["meta"]["n_vis_tokens"], 0)
         second_user = inference.calls[1][-1]["content"]
@@ -308,6 +308,34 @@ class SessionCaptureDedupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(desktop.force_calls, [True, True, True])
         self.assertTrue(res3.turns[0].frame_changed)
         self.assertGreater(res3.traces[0]["meta"]["n_vis_tokens"], 0)
+
+    async def test_repeat_click_with_noisy_bg_marks_screen_unchanged(self) -> None:
+        d, base = BasaltDelta, FakeDesktop()
+        mon, box = base.monitor, base.box
+        kw_noise: dict[str, Any] = {"roi_changed": False, "changed_pct": 0.014}
+
+        class _NoisyLoopDesktop(FakeDesktop):
+            def capture(self, **kw: Any) -> CapturedFrame:
+                if kw.get("probe_only"):
+                    return CapturedFrame(None, True, 2.0, (90, 404), mon, box, **kw_noise)
+                if kw.get("encode_cached"):
+                    return CapturedFrame("e.bmp", True, 5.0, (90, 404), mon, box, **kw_noise)
+                self.capture_count += 1
+                ptr = (640, 360) if self.capture_count == 1 else (90, 404)
+                return CapturedFrame(f"f{self.capture_count}.bmp", True, 5.0, ptr, mon, box)
+
+        inf = ScriptedInference(
+            [
+                [d(text="«click!70,561»", finished=True, finish_reason="stop")],
+                [d(text="«click!70,561»", finished=True, finish_reason="stop")],
+                [d(text='«answer!"stopped"»', finished=True, finish_reason="stop")],
+            ]
+        )
+        cfg = HarnessConfig(settle_ms=1, click_settle_ms=20, min_frame_diff_pct=0.03)
+        res = await AgentSession(_NoisyLoopDesktop(), inf, config=cfg).run_task("Repeat click")
+        self.assertEqual([t.frame_changed for t in res.turns], [True, True, False])
+        self.assertEqual(res.traces[2]["meta"]["n_vis_tokens"], 0)
+        self.assertIn("Screen unchanged since last frame.", inf.calls[2][-1]["content"])
 
 
 if __name__ == "__main__":

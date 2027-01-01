@@ -75,7 +75,7 @@ class DesktopAdapterTest(unittest.TestCase):
         adapter = DesktopBridgeAdapter(transport)
         mon, box = adapter.refresh_monitors()
         self.assertEqual(mon.name, "HDMI-A-1")
-        self.assertEqual((box.canvas_w, box.canvas_h, box.content_h), (1536, 864, 864))
+        self.assertEqual((box.canvas_w, box.canvas_h, box.content_h), (1344, 768, 768))
 
         named = DesktopBridgeAdapter(transport, monitor_name="DP-1")
         mon2, _ = named.refresh_monitors()
@@ -129,7 +129,7 @@ class DesktopAdapterTest(unittest.TestCase):
         frame = adapter.capture()
         self.assertTrue(frame.changed)
         self.assertEqual(frame.path, SAMPLE_BMP)
-        self.assertEqual(frame.image_tokens, 1296)
+        self.assertEqual(frame.image_tokens, 1008)
         self.assertIsNotNone(frame.pointer)
 
         transport.next_capture = {

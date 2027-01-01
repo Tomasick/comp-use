@@ -62,19 +62,23 @@ extra_path = []
 [model]
 # Qwen4 reasoning effort level.
 # Allowed values: "off" | "low" | "high"
-effort = "off"
+effort = "low"
 
 # Maximum reasoning token budget per turn when effort != "off" (0 disables the cap).
-reasoning_budget = 256
+reasoning_budget = 128
+
+# Zero-KV-cache-bust sniper retry: force </think> via logit_bias on the next turn after a click
+# produces no UI effect, then automatically return to thinking mode.
+dynamic_thinking = true
 
 # Enforce UTF-8 GBNF grammar for RIL action output (recommended for reliability).
 use_grammar = true
 
 # Action decoding temperature (lower = more deterministic clicks/coords).
-temperature = 0.2
+temperature = 0.1
 
 # Thinking/reasoning phase temperature (used when effort != "off").
-thinking_temperature = 0.3
+thinking_temperature = 0.6
 
 # Repetition/penalty controls forwarded to Basalt.
 frequency_penalty = 0.0
@@ -110,6 +114,9 @@ voice_prime = true
 voice_prime_grace_s = 2.5
 voice_prime_grace_diff = 0.35
 voice_prime_stale_diff = 0.05
+
+# Minimum 16x9 tile change ratio (0.0..1.0) required to treat a frame as changed when the action ROI is unchanged.
+min_frame_diff_pct = 0.03
 
 # Wayland cursor policy: "direct" (move real cursor & keep focus) | "task" (restore on finish) | "action" (restore after every click).
 cursor_park = "direct"

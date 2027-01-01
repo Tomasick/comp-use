@@ -41,6 +41,7 @@ def format_human_config(cfg: Any, source: Path | str | None) -> str:
         f"  [basalt]  dir={cfg.basalt_dir} config={cfg.basalt_config} "
         f"url={cfg.basalt_url} model={cfg.basalt_model} auto_start={cfg.basalt_auto_start}",
         f"  [model]   effort={cfg.effort} budget={cfg.reasoning_budget} "
+        f"dyn_think={cfg.dynamic_thinking} "
         f"grammar={cfg.use_grammar} temp={cfg.temperature} think_temp={cfg.thinking_temperature} "
         f"freq_p={cfg.frequency_penalty} pres_p={cfg.presence_penalty} "
         f"rep_p={cfg.repetition_penalty} last_n={cfg.penalty_last_n}",
@@ -55,6 +56,7 @@ def format_human_config(cfg: Any, source: Path | str | None) -> str:
         f"prime_grace_s={cfg.voice_prime_grace_s} "
         f"prime_grace_diff={cfg.voice_prime_grace_diff} "
         f"prime_stale_diff={cfg.voice_prime_stale_diff} "
+        f"min_frame_diff_pct={cfg.min_frame_diff_pct} "
         f"cursor_park={cfg.cursor_park} "
         f"windows_click_mode={cfg.windows_click_mode}",
         f"  [hud]     enabled={cfg.hud_enabled} auto_launch={cfg.hud_auto_launch} "

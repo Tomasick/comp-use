@@ -47,6 +47,12 @@ class BasaltClient:
         self.session_id = session_id or _new_session_id()
         self._http = session
         self._owns_http = session is None
+        self._think_close_token_id: int | None = None
+
+    @property
+    def think_close_token_id(self) -> int | None:
+        """Cached Basalt vocabulary ID for `</think>`, or `None` if unavailable."""
+        return self._think_close_token_id
 
     async def __aenter__(self) -> BasaltClient:
         if self._http is None:
@@ -108,17 +114,42 @@ class BasaltClient:
         if self.model not in models:
             available = ", ".join(sorted(models)) or "(none)"
             raise BasaltError(f"Basalt does not serve model {self.model!r}. Available: {available}")
+        await self.resolve_think_close_token()
         info = models[self.model]
         for key in ("max_model_len", "context_length", "max_context"):
             if (ctx := opt_int(info.get(key))) is not None and ctx > 0:
                 return ctx
         return DEFAULT_CONTEXT_TOKENS
 
+    async def resolve_think_close_token(self) -> int | None:
+        """Discover and cache the single token ID for `</think>` via Basalt `POST /tokenize`."""
+        if self._think_close_token_id is not None:
+            return self._think_close_token_id
+        http = self._require_http()
+        try:
+            async with http.post(
+                f"{self.base_url}/tokenize",
+                json={"content": "</think>", "parse_special": True},
+                headers=self.session_headers(),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+        except (aiohttp.ClientError, ValueError, OSError):
+            return None
+        tokens = data.get("tokens") if isinstance(data, dict) else None
+        if isinstance(tokens, list) and len(tokens) == 1 and opt_int(tokens[0]) is not None:
+            self._think_close_token_id = int(tokens[0])
+            return self._think_close_token_id
+        return None
+
     async def clear_cache(self) -> None:
         """Ask Basalt to drop cached KV/conversation state."""
         http = self._require_http()
         async with http.post(
-            f"{self.base_url}/v1/cache/clear", headers=self.session_headers()
+            f"{self.base_url}/v1/cache/clear",
+            json={},
+            headers=self.session_headers(),
         ) as resp:
             await self._raise_bad_status(resp)
 

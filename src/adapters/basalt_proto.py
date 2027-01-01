@@ -32,6 +32,7 @@ class BasaltRequestOptions:
     repetition_penalty: float = 1.0
     penalty_last_n: int = 64
     session_id: str | None = None
+    logit_bias: dict[str, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +115,8 @@ def build_chat_payload(
     _apply_penalties(payload, options)
     if options.grammar:
         payload["grammar"] = options.grammar
+    if options.logit_bias:
+        payload["logit_bias"] = dict(options.logit_bias)
     return payload
 
 

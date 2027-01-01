@@ -221,6 +221,7 @@ struct CachedGrab {
     raw_bytes: usize,
     pending_sig: Option<(u64, u32, u32, Option<(u32, u32)>)>,
     pending_tiles: Option<[u64; TILE_COUNT]>,
+    pending_roi_changed: Option<bool>,
 }
 
 struct GrabMeta {
@@ -249,6 +250,7 @@ pub struct Capturer {
     last_hashes: HashMap<String, (u64, u32, u32, Option<(u32, u32)>)>,
     last_tiles: HashMap<String, [u64; TILE_COUNT]>,
     last_grabs: HashMap<String, CachedGrab>,
+    probe_roi_baselines: HashMap<String, ((i32, i32, u32), u64)>,
 }
 
 impl Capturer {
@@ -260,6 +262,7 @@ impl Capturer {
             last_hashes: HashMap::new(),
             last_tiles: HashMap::new(),
             last_grabs: HashMap::new(),
+            probe_roi_baselines: HashMap::new(),
         }
     }
 
@@ -429,12 +432,13 @@ impl Capturer {
                     if let Some(tiles) = cached.pending_tiles {
                         self.last_tiles.insert(monitor_name.to_string(), tiles);
                     }
+                    self.probe_roi_baselines.remove(monitor_name);
                     return Ok(CaptureOutput {
                         path: Some(path.to_string_lossy().into_owned()),
                         thumb_path,
                         changed: true,
                         changed_pct,
-                        roi_changed: None,
+                        roi_changed: cached.pending_roi_changed,
                         taken_ms: t0.elapsed().as_secs_f64() * 1000.0,
                         content_w: box_cfg.content_w,
                         content_h: box_cfg.content_h,
@@ -461,9 +465,15 @@ impl Capturer {
             None
         };
         let prev_roi_hash = focus_px.and_then(|(fx, fy)| {
+            let key = (fx, fy, mode.focus_radius);
+            if let Some(&(saved_key, saved_hash)) = self.probe_roi_baselines.get(monitor_name) {
+                if saved_key == key {
+                    return Some(saved_hash);
+                }
+            }
             let cached = self.last_grabs.get(monitor_name)?;
             let buf = self.buffers.get(monitor_name)?;
-            Some(fast_roi_hash(
+            let h = fast_roi_hash(
                 buf.bytes(),
                 cached.w,
                 cached.h,
@@ -472,7 +482,9 @@ impl Capturer {
                 fx,
                 fy,
                 mode.focus_radius,
-            ))
+            );
+            self.probe_roi_baselines.insert(monitor_name.to_string(), (key, h));
+            Some(h)
         });
         let meta = self.grab_frame(eq, state, manager, shm, output, monitor_name, get_frame)?;
         let (w, h, stride, order, y_invert) =
@@ -512,6 +524,7 @@ impl Capturer {
                 raw_bytes,
                 pending_sig: Some(sig),
                 pending_tiles: Some(curr_tiles),
+                pending_roi_changed: roi_changed,
             },
         );
         if mode.probe_only || !changed {
@@ -541,6 +554,7 @@ impl Capturer {
         }
         self.last_hashes.insert(monitor_name.to_string(), sig);
         self.last_tiles.insert(monitor_name.to_string(), curr_tiles);
+        self.probe_roi_baselines.remove(monitor_name);
         let encode_start_ns = mono_ns();
         let mut bmp = encode_letterbox_bmp(bytes, w, h, stride, order, y_invert, box_cfg);
         if let Some((cx, cy)) = cursor_canvas {
@@ -659,5 +673,41 @@ mod tests {
         assert_eq!(focus_to_physical((2020, 80), &mon), Some((125, 100)));
         assert_eq!(focus_to_physical((1919, 10), &mon), None);
         assert_eq!(focus_to_physical((4000, 10), &mon), None);
+    }
+
+    #[test]
+    fn cached_grab_preserves_pending_roi_changed_and_baseline_resets() {
+        let dir = std::env::temp_dir().join(format!("comp-use-cap-test-{}", std::process::id()));
+        let mut cap = Capturer::new(
+            ShmRing::new(dir.join("main")).unwrap(),
+            ShmRing::new(dir.join("thumb")).unwrap(),
+        );
+        cap.probe_roi_baselines
+            .insert("DP-1".to_string(), ((10, 20, 32), 0xABCD));
+        cap.last_grabs.insert(
+            "DP-1".to_string(),
+            CachedGrab {
+                w: 16,
+                h: 16,
+                stride: 64,
+                order: PixelOrder::Bgrx,
+                y_invert: false,
+                raw_bytes: 1024,
+                pending_sig: Some((1, 16, 16, None)),
+                pending_tiles: None,
+                pending_roi_changed: Some(false),
+            },
+        );
+        assert_eq!(
+            cap.last_grabs.get("DP-1").unwrap().pending_roi_changed,
+            Some(false)
+        );
+        assert_eq!(
+            cap.probe_roi_baselines.get("DP-1").copied(),
+            Some(((10, 20, 32), 0xABCD))
+        );
+        cap.probe_roi_baselines.remove("DP-1");
+        assert!(!cap.probe_roi_baselines.contains_key("DP-1"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
