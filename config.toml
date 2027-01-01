@@ -9,7 +9,7 @@ mode = "voice"
 
 # UI / HUD status language.
 # Allowed values: "en" | "ru"
-language = "en"
+language = "ru"
 
 # Hyprland monitor name (e.g. "DP-1", "HDMI-A-1"). Empty string = focused monitor.
 monitor = ""
@@ -62,7 +62,7 @@ extra_path = []
 [model]
 # Qwen4 reasoning effort level.
 # Allowed values: "off" | "low" | "high"
-effort = "low"
+effort = "off"
 
 # Maximum reasoning token budget per turn when effort != "off" (0 disables the cap).
 reasoning_budget = 512
@@ -71,7 +71,7 @@ reasoning_budget = 512
 use_grammar = true
 
 # Action decoding temperature (lower = more deterministic clicks/coords).
-temperature = 0.0
+temperature = 0.2
 
 # Thinking/reasoning phase temperature (used when effort != "off").
 thinking_temperature = 0.6
@@ -119,7 +119,7 @@ windows_click_mode = "mouse"
 
 [hud]
 # Start the local WebSocket server (`ws://127.0.0.1:<port>/ws`) for the overlay HUD.
-enabled = false
+enabled = true
 
 # Automatically launch `./start_hud.sh` when `enabled = true` and the binary is built.
 auto_launch = true

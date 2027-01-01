@@ -1,27 +1,33 @@
 #!/usr/bin/env bash
-# One-command installer for comp-use (Python venv, native Rust binaries, optional CPU STT).
+# One-command installer for comp-use (Python venv, native Rust binaries, optional CPU extras).
 #
 # Examples:
-#   ./install.sh               # core venv (aiohttp) + Rust binaries + CPU-only STT (stt/.venv)
-#   ./install.sh --skip-stt    # skip installing CPU-only GigaAM-v4 + Silero VAD
-#   ./install.sh --with-stt    # explicitly install CPU STT (default; kept for compatibility)
-#   ./install.sh --skip-hud    # skip building native/hud-overlay
-#   ./install.sh --skip-rust   # skip building Rust binaries
+#   ./install.sh                  # core venv + wayland-bridge + tinyasr-worker + comp-use-hud
+#   ./install.sh --with-semantic  # also install CPU ONNX deps for optional semantic STT router
+#   ./install.sh --with-gigaam    # also install legacy CPU-only GigaAM-v4 + Silero VAD (stt/.venv)
+#   ./install.sh --skip-hud       # skip building native/hud-overlay
+#   ./install.sh --skip-rust      # skip building Rust binaries
+#   ./install.sh --skip-stt       # accepted no-op for backward compatibility
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WITH_STT=1
+WITH_GIGAAM=0
+WITH_SEMANTIC=0
 SKIP_HUD=0
 SKIP_RUST=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --with-stt)
-      WITH_STT=1
+    --with-gigaam|--with-stt)
+      WITH_GIGAAM=1
+      shift
+      ;;
+    --with-semantic)
+      WITH_SEMANTIC=1
       shift
       ;;
     --skip-stt)
-      WITH_STT=0
+      WITH_GIGAAM=0
       shift
       ;;
     --skip-hud)
@@ -33,7 +39,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -43,21 +49,26 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+CORE_PKGS=("aiohttp>=3.10")
+if [[ "$WITH_SEMANTIC" -eq 1 ]]; then
+  CORE_PKGS+=("onnxruntime>=1.20" "tokenizers>=0.20,<1.0" "numpy>=1.26")
+fi
+
 echo "[install] 1/3 Setting up core Python environment (.venv)..."
 if command -v uv >/dev/null 2>&1; then
   if [[ ! -x "$ROOT/.venv/bin/python" ]]; then
     uv venv "$ROOT/.venv" --python ">=3.12"
   fi
-  uv pip install --python "$ROOT/.venv/bin/python" "aiohttp>=3.10"
+  uv pip install --python "$ROOT/.venv/bin/python" "${CORE_PKGS[@]}"
 else
   if [[ ! -x "$ROOT/.venv/bin/python" ]]; then
     python3 -m venv "$ROOT/.venv"
   fi
-  "$ROOT/.venv/bin/pip" install --upgrade pip "aiohttp>=3.10"
+  "$ROOT/.venv/bin/pip" install --upgrade pip "${CORE_PKGS[@]}"
 fi
 
 if [[ "$SKIP_RUST" -eq 0 ]]; then
-  echo "[install] 2/3 Building native Rust components..."
+  echo "[install] 2/3 Building native Rust components (wayland-bridge, tinyasr-worker)..."
   if ! command -v cargo >/dev/null 2>&1; then
     echo "[install] Rust 'cargo' not found in PATH." >&2
     echo "[install] Install Rust via https://rustup.rs and re-run ./install.sh." >&2
@@ -73,8 +84,8 @@ else
 fi
 
 STT_MODEL_DIR="$ROOT/stt/models/gigaam-v4-320ms"
-if [[ "$WITH_STT" -eq 1 ]]; then
-  echo "[install] 3/3 Setting up CPU-only STT environment (stt/.venv)..."
+if [[ "$WITH_GIGAAM" -eq 1 ]]; then
+  echo "[install] 3/3 Setting up legacy CPU-only GigaAM-v4 STT environment (stt/.venv)..."
   if command -v uv >/dev/null 2>&1; then
     if [[ ! -x "$ROOT/stt/.venv/bin/python" ]]; then
       uv venv "$ROOT/stt/.venv" --python 3.12
@@ -91,21 +102,24 @@ if [[ "$WITH_STT" -eq 1 ]]; then
     "$ROOT/stt/.venv/bin/pip" install -r "$ROOT/stt/requirements.txt"
   fi
 else
-  echo "[install] 3/3 Skipping CPU STT (--skip-stt)."
+  echo "[install] 3/3 Skipping legacy GigaAM-v4 STT (use --with-gigaam to install)."
 fi
 
-if [[ "$WITH_STT" -eq 1 && ! -d "$STT_MODEL_DIR" ]]; then
+if [[ ! -f "$ROOT/stt/models/tinyasr/en-ru-uk.tzf" ]]; then
+  echo "[install] Hint: place en-ru-uk.tzf, silero_vad.onnx, and optional tinylid.bin in stt/models/tinyasr/ for TinyASR STT." >&2
+fi
+if [[ "$WITH_GIGAAM" -eq 1 && ! -d "$STT_MODEL_DIR" ]]; then
   echo "[install] Hint: place GigaAM-v4 ONNX weights in stt/models/gigaam-v4-320ms/ for GigaAM STT." >&2
 fi
-if [[ ! -f "$ROOT/stt/models/tinyasr/en-ru-uk.tzf" ]]; then
-  echo "[install] Hint: place en-ru-uk.tzf, silero_vad.onnx, and optional tinylid.bin in stt/models/tinyasr/ for TinyASR." >&2
+if [[ "$WITH_SEMANTIC" -eq 1 && ! -f "$ROOT/stt/models/semantic-router/model_int8.onnx" ]]; then
+  echo "[install] Hint: place model_int8.onnx + tokenizer.json in stt/models/semantic-router/ (or train via stt/train/train_router.py)." >&2
 fi
 
 if ! grep -qx "input" < <(id -nG 2>/dev/null | tr ' ' '\n'); then
   echo "[install] Hint: add your user to the 'input' group (sudo usermod -aG input \$USER) for Double-Esc fail-safe." >&2
 fi
 if [[ ! -x "$ROOT/basalt/run_basalt.sh" ]]; then
-  echo "[install] Hint: external Basalt server not found in ./basalt/. Set [basalt].dir or [basalt].url in config.toml." >&2
+  echo "[install] Hint: external Basalt server not found in ./basalt/. Set [basalt].dir or [basalt].url in config.local.toml." >&2
 fi
 
 echo "[install] Done! Inspect settings with './start.sh --show-config' and launch with './start.sh'."
