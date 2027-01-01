@@ -18,6 +18,7 @@ Runbook for bringing `comp-use` from a fresh clone to a verified local setup on 
 - **Optional (voice mode):** **TinyASR** weights (`en-ru-uk.tzf`, `silero_vad.onnx`, optional `tinylid.bin`) in `stt/models/tinyasr/`.
 - **Optional (semantic STT router):** `model_int8.onnx` + `tokenizer.json` in `stt/models/semantic-router/`.
 - **Optional (legacy STT):** **GigaAM-v4** ONNX weights in `stt/models/gigaam-v4-320ms/` (installed only with `--with-gigaam` / `-WithGigaam`).
+- **Optional (CPU-only TTS):** **omnivoice.cpp** shared library (`./install.sh --with-tts`) + `omnivoice-base-Q4_K_M.gguf` and `omnivoice-tokenizer-Q4_K_M.gguf` in `tts/models/omnivoice/`.
 
 ---
 
@@ -45,7 +46,7 @@ Run the OS-matching installer from the repository root:
 - **Linux:**
   ```bash
   ./install.sh                  # .venv (aiohttp) + wayland-bridge + tinyasr-worker + comp-use-hud
-  # Optional flags: --with-semantic | --with-gigaam | --skip-hud | --skip-rust
+  # Optional flags: --with-semantic | --with-gigaam | --with-tts | --skip-hud | --skip-rust
   ```
 - **Windows (PowerShell):**
   ```powershell

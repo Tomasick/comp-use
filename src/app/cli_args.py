@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from adapters.stt import all_stt_plugins, available_stt_backends
 from adapters.stt_text import VALID_STREAM_SPLITS
+from adapters.tts.config import VALID_TTS_BACKENDS, TtsConfig, validate_tts_config
 from app.config import AppConfig, load_app_config
 from core.types import HarnessConfig
 
@@ -99,6 +101,17 @@ def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
         "--hud-reasoning", dest="hud_reasoning", action="store_true", default=cfg.hud_show_reasoning
     )
     parser.add_argument("--runs-dir", type=Path, default=cfg.runs_dir)
+    parser.add_argument("--tts", dest="tts", action="store_true", default=cfg.tts.enabled)
+    parser.add_argument("--no-tts", dest="tts", action="store_false")
+    parser.add_argument(
+        "--tts-backend", choices=sorted(VALID_TTS_BACKENDS), default=cfg.tts.backend
+    )
+    parser.add_argument("--tts-url", default=cfg.tts.url)
+    parser.add_argument("--tts-steps", type=int, default=cfg.tts.num_step)
+    parser.add_argument("--tts-voice", default=cfg.tts.voice)
+    parser.add_argument("--tts-ref-audio", type=Path, default=cfg.tts.ref_audio)
+    parser.add_argument("--tts-ref-text", default=cfg.tts.ref_text)
+    parser.set_defaults(tts_base_config=cfg.tts)
 
 
 def _add_voice_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
@@ -170,8 +183,25 @@ def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     return build_parser(cfg).parse_args(argv)
 
 
+def resolve_tts_config(args: argparse.Namespace) -> TtsConfig:
+    """Apply CLI `--tts*` overrides on top of the loaded `[tts]` config."""
+    base: TtsConfig = args.tts_base_config
+    cfg = replace(
+        base,
+        enabled=bool(args.tts),
+        backend=args.tts_backend,
+        url=str(args.tts_url).strip().rstrip("/"),
+        num_step=int(args.tts_steps),
+        voice=str(args.tts_voice).strip(),
+        ref_audio=args.tts_ref_audio,
+        ref_text=str(args.tts_ref_text).strip(),
+    )
+    return validate_tts_config(cfg)
+
+
 def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
     """Build a `HarnessConfig` from parsed CLI arguments."""
+    tts_cfg = resolve_tts_config(args)
     return HarnessConfig(
         basalt_url=args.basalt_url,
         basalt_model=args.model,
@@ -201,4 +231,5 @@ def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
         min_frame_diff_pct=args.min_frame_diff_pct,
         cursor_park=args.cursor_park,
         windows_click_mode=args.windows_click,
+        tts_spoken_style=bool(tts_cfg.enabled and tts_cfg.prompt_hint),
     )

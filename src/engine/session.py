@@ -56,6 +56,7 @@ class AgentSession:
             machine=machine,
             strict_grammar=self.config.use_grammar,
             effort=self.config.effort,
+            tts_spoken_style=self.config.tts_spoken_style,
         )
         self.history = ConversationHistory(prompt, budget=budget)
         self._grammar = build_grammar(enabled=self.config.use_grammar)

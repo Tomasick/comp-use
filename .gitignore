@@ -51,6 +51,10 @@ credentials.json
 *.ckpt
 *.prof
 *.totals.json
+*.rvq
+*.ovref
+*.wav
+tts.log
 
 # External / read-only upstream & heavy dirs
 FlashCUA/
@@ -59,6 +63,8 @@ stt/models/
 stt/train/.venv/
 stt/train/data/
 stt/train/checkpoints/
+tts/models/
+tts/omnivoice.cpp/
 basalt/*
 !basalt/basalt_config.json
 basalt-main/

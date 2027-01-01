@@ -21,6 +21,7 @@ from adapters.stt import (
 )
 from adapters.stt.base import opt_str, parse_str_tuple, resolve_path
 from adapters.stt_text import VALID_STREAM_SPLITS
+from adapters.tts.config import TtsConfig, default_tts_config, parse_tts_config
 from app.config_format import format_human_config, format_shell_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -102,6 +103,7 @@ class AppConfig:
     semantic: SemanticRouterConfig = field(
         default_factory=lambda: default_semantic_config(REPO_ROOT)
     )
+    tts: TtsConfig = field(default_factory=lambda: default_tts_config(REPO_ROOT))
 
     @property
     def gigaam(self) -> Any:
@@ -246,6 +248,7 @@ def _parse_hud_and_stt(data: dict[str, Any], base: Path) -> dict[str, Any]:
         ),
         "stt_options": stt_opts,
         "semantic": parse_semantic_config(_section(stt, "semantic"), base),
+        "tts": parse_tts_config(_section(data, "tts"), base),
     }
 
 

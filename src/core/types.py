@@ -148,3 +148,4 @@ class HarnessConfig:
     focus_radius: int = 32
     cursor_park: str = "direct"
     windows_click_mode: str = "mouse"
+    tts_spoken_style: bool = False

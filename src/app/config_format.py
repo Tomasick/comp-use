@@ -7,6 +7,7 @@ from typing import Any
 
 from adapters.semantic.config import format_semantic_config
 from adapters.stt import get_stt_plugin
+from adapters.tts.config import format_tts_config
 
 
 def format_shell_config(cfg: Any) -> str:
@@ -69,5 +70,6 @@ def format_human_config(cfg: Any, source: Path | str | None) -> str:
         f"correction_words={list(cfg.stt_correction_words) or '<default>'}",
         backend_line,
         format_semantic_config(cfg.semantic),
+        format_tts_config(cfg.tts),
     ]
     return "\n".join(lines)

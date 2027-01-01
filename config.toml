@@ -211,3 +211,46 @@ model_dir = "stt/models/gigaam-v4-320ms"
 
 # GigaAM streaming future context window in milliseconds.
 future_ms = 320
+
+[tts]
+# Optional local CPU-only TTS for spoken HUD replies (answer! / done! / fail!).
+# Uses 0 MB VRAM (CUDA_VISIBLE_DEVICES=""). Enable locally in config.local.toml or via --tts.
+enabled = false
+
+# "omnivoice" (CPU libomnivoice.so C99 ABI worker with custom num_step & .ovref cache)
+# or "openai_http" (OpenAI-compatible POST /v1/audio/speech streaming PCM, e.g. tts-server / audio.cpp).
+backend = "omnivoice"
+
+# Local OmniVoice shared library and Q4_K_M GGUF weights (relative to config.toml or absolute).
+lib_path = "tts/omnivoice.cpp/build/libomnivoice.so"
+model_path = "tts/models/omnivoice/omnivoice-base-Q4_K_M.gguf"
+codec_path = "tts/models/omnivoice/omnivoice-tokenizer-Q4_K_M.gguf"
+
+# HTTP endpoint for backend = "openai_http".
+url = "http://127.0.0.1:8090"
+
+# MaskGIT diffusion steps (32 = default quality, 16 = fast, 12 = fastest clean clone).
+num_step = 12
+
+# Target language label passed to OmniVoice.
+language = "Russian"
+
+# Optional voice name (for openai_http) or voice design attributes (when no ref_audio is set).
+voice = ""
+instruct = ""
+
+# Optional 3-8 s clean Russian WAV reference for zero-shot voice cloning (cached as .ovref).
+ref_audio = ""
+ref_text = ""
+
+# Optional PipeWire/PulseAudio/ALSA sink name. Empty string = system default output.
+audio_device = ""
+
+# Stream completed sentences immediately while the LLM is still finishing the reply.
+stream_sentences = true
+
+# Expand Russian numbers, percentages, times, and units into spoken words (stdlib-only).
+normalize_numbers = true
+
+# Append a brief static spoken-style hint to the system prompt when TTS is enabled.
+prompt_hint = true

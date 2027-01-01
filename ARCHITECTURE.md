@@ -84,6 +84,7 @@ flowchart LR
 | `hud_protocol.py` | Чистые модели событий WS v1 (`HudEvent`, `HudStepEvent` с `scroll_dir`) и `event_to_dict()` |
 | `loop_filter.py` | Суффиксный детектор и санитайзер зацикливаний (`detect_repetition_loop()`, `sanitize_loop_reply()`) |
 | `png.py` | Lossless stdlib-энкодер 24-bit BGR BMP → RGB PNG для датасета |
+| `tts_text.py` | Потоковый `TtsChunker` и чистый stdlib-нормализатор русских чисел/процентов/времени/тегов (`normalize_for_tts()`) |
 | `trace.py` | `mono_ns()`, `TurnTrace`, `summarize_turn()`, `format_live_trace()` |
 
 ### Слой 1 — `src/adapters/`
@@ -99,6 +100,7 @@ flowchart LR
 | `stt_text.py` | `Stabilizer`, `BargeInDetector` (с защитой предлогов `на`/`on`/`to`), `is_noise_utterance()`, `norm_word()` |
 | `stt_stream.py` | `ClauseChunker`, `classify_speech_intent()`, `SttLogger` (вкл. `open`/`tail` частичных текстов и `goal_route`) |
 | `stt_router.py` | `STTRouter` — потоковая маршрутизация NDJSON-событий в barge-in, `AsyncSemanticWorker`, выравнивание ревизий и интенты |
+| `tts/` | Опциональный CPU-only TTS (`config.py`, `ov_ffi.py` C99 ABI `libomnivoice.so`, `ov_worker.py` NDJSON воркер с `.ovref` кэшем, `worker_client.py`, `http_client.py`, `player.py` `pw-play`/`paplay`, `service.py`, `bench.py`) |
 | `perfetto.py` | Экспорт `trace.jsonl` в Chrome/Perfetto Trace Event JSON (`export_perfetto()`) |
 
 ### Слой 2 — `src/engine/`
@@ -135,6 +137,7 @@ flowchart LR
 | `hud_store.py` | `HudStateStore` — WS v1 авторитетная стейт-машина (мягкие голосовые переходы, сброс `cursor_visible`) |
 | `hud_server.py` | `HudServer` — неблокирующий loopback `aiohttp` WS-сервер |
 | `hud_bridge.py` | `HudBridge` — связка `AgentSession` + `STTRouter` + `HudServer` |
+| `tts_bridge.py` | `TtsBridge` — связка `HudLlmDeltaEvent` / `HudTaskResultEvent` / barge-in с `AsyncTtsService` |
 
 ### Нативный демон — `native/wayland-bridge/src/` (Rust)
 | Файл | Назначение |

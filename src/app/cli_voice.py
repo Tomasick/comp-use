@@ -17,6 +17,7 @@ from app.dataset import DatasetRecorder, TaskCaptureHandle
 from app.goal_store import GoalHandle, SessionRunStore
 from app.hud_bridge import HudBridge
 from app.runlog import AsyncLogSaver
+from app.tts_bridge import TtsBridge
 from app.voice import VoiceController, VoiceRouterOptions, build_voice_router, make_stt_log_path
 from app.voice_goal import VoiceGoalTracker
 from core.semantic_types import RouteDecision, RouteResult
@@ -44,6 +45,7 @@ class VoiceExecCtx:
     saver: AsyncLogSaver
     format_summary: Callable[[SessionResult], str]
     hud: HudBridge | None = None
+    tts: TtsBridge | None = None
 
 
 def session_dataset_meta(session: AgentSession) -> dict[str, str | float]:
@@ -175,6 +177,8 @@ def _build_controller_and_router(
         goal_tracker=tracker,
     )
     controller.set_goal_hooks(on_goal_start=_on_goal_start, on_route_log=_on_route_log)
+    if ctx.tts is not None:
+        controller.set_interrupt_hook(ctx.tts.cancel_threadsafe)
     opts = VoiceRouterOptions(
         args.stt_stop_words, args.stt_correction_words, args.stt_stream_split, sem_worker
     )

@@ -12,7 +12,7 @@ from adapters.basalt import BasaltClient
 from adapters.basalt_log import BasaltEngineLogTailer
 from adapters.desktop import create_desktop_backend
 from adapters.perfetto import export_perfetto
-from app.cli_args import build_harness_config, build_parser, parse_cli_args
+from app.cli_args import build_harness_config, build_parser, parse_cli_args, resolve_tts_config
 from app.cli_voice import (
     GoalSaveCtx,
     VoiceExecCtx,
@@ -24,6 +24,7 @@ from app.cli_voice import (
 from app.dataset import DatasetRecorder
 from app.hud_bridge import HudBridge, run_voice_dry_run_with_hud, start_hud_bridge
 from app.runlog import AsyncLogSaver
+from app.tts_bridge import TtsBridge, start_tts_bridge
 from app.voice import run_voice_dry_run
 from core.prompt import build_machine_description
 from engine.history_models import HistoryBudget
@@ -73,7 +74,7 @@ async def _attach_session_hooks(
     session: AgentSession,
     loop: asyncio.AbstractEventLoop,
     recorder: DatasetRecorder | None,
-) -> HudBridge | None:
+) -> tuple[HudBridge | None, TtsBridge | None]:
     on_trace = None if args.no_trace else (lambda _tr, line: print(f"  {line}", flush=True))
     on_mem = None if args.no_trace else (lambda ev: print(f"  [memory] {ev}", flush=True))
     on_frame = recorder.on_frame if recorder is not None else None
@@ -90,8 +91,13 @@ async def _attach_session_hooks(
             language=args.language,
         )
         hooks = hud.attach_session_hooks(hooks)
+    tts_cfg = resolve_tts_config(args)
+    tts_log = args.runs_dir.parent / "tts.log" if tts_cfg.enabled else None
+    tts = await start_tts_bridge(tts_cfg, loop, language=args.language, log_path=tts_log)
+    if tts is not None:
+        hooks = tts.attach_session_hooks(hooks)
     session.set_hooks(hooks)
-    return hud
+    return hud, tts
 
 
 async def _dispatch_command(
@@ -100,16 +106,14 @@ async def _dispatch_command(
     loop: asyncio.AbstractEventLoop,
     recorder: DatasetRecorder | None,
     saver: AsyncLogSaver,
-    hud: HudBridge | None,
+    bridges: tuple[HudBridge | None, TtsBridge | None],
 ) -> int:
-    def _on_abort(reason: str) -> None:
-        loop.call_soon_threadsafe(session.interrupt, reason)
-
+    hud, tts = bridges
     if args.command == "run":
-        return await _exec_run(args, session, recorder, saver)
+        return await _exec_run(args, session, recorder, saver, tts)
     if args.command == "chat":
         return await _exec_chat(args, session, recorder, saver)
-    ctx = VoiceExecCtx(session, loop, recorder, saver, format_result_summary, hud)
+    ctx = VoiceExecCtx(session, loop, recorder, saver, format_result_summary, hud, tts)
     return await exec_voice(args, ctx)
 
 
@@ -122,6 +126,7 @@ async def _run_async_mode(args: argparse.Namespace) -> int:
     recorder = None if args.no_log else DatasetRecorder()
     saver = AsyncLogSaver()
     hud: HudBridge | None = None
+    tts: TtsBridge | None = None
     try:
         backend.transport.start()
         async with BasaltClient(cfg.basalt_url, cfg.basalt_model) as basalt:
@@ -136,17 +141,21 @@ async def _run_async_mode(args: argparse.Namespace) -> int:
                 ),
             )
             try:
-                hud = await _attach_session_hooks(args, session, loop, recorder)
+                hud, tts = await _attach_session_hooks(args, session, loop, recorder)
 
                 def _on_abort(reason: str) -> None:
                     loop.call_soon_threadsafe(session.interrupt, reason)
+                    if tts is not None:
+                        tts.cancel_threadsafe()
 
                 backend.transport.set_abort_handler(_on_abort)
-                return await _dispatch_command(args, session, loop, recorder, saver, hud)
+                return await _dispatch_command(args, session, loop, recorder, saver, (hud, tts))
             finally:
                 await session.close()
     finally:
         await saver.flush()
+        if tts is not None:
+            await tts.close()
         if hud is not None:
             await hud.server.stop()
         if recorder is not None:
@@ -160,6 +169,7 @@ async def _exec_run(
     session: AgentSession,
     recorder: DatasetRecorder | None,
     saver: AsyncLogSaver,
+    tts: TtsBridge | None = None,
 ) -> int:
     store = make_session_store(args, session)
     goal = store.select_goal(args.task, "NEW_GOAL") if store else None
@@ -170,6 +180,8 @@ async def _exec_run(
         schedule_goal_save(
             GoalSaveCtx(saver, store, session, recorder), goal, result, capture_handle=handle
         )
+    if tts is not None:
+        await tts.wait_idle(timeout_s=15.0)
     await saver.flush()
     return 0 if result.status == "done" else 1
 

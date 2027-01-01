@@ -5,6 +5,7 @@
 #   ./install.sh                  # core venv + wayland-bridge + tinyasr-worker + comp-use-hud
 #   ./install.sh --with-semantic  # also install CPU ONNX deps for optional semantic STT router
 #   ./install.sh --with-gigaam    # also install legacy CPU-only GigaAM-v4 + Silero VAD (stt/.venv)
+#   ./install.sh --with-tts       # also build CPU-only omnivoice.cpp (libomnivoice.so)
 #   ./install.sh --skip-hud       # skip building native/hud-overlay
 #   ./install.sh --skip-rust      # skip building Rust binaries
 #   ./install.sh --skip-stt       # accepted no-op for backward compatibility
@@ -13,6 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WITH_GIGAAM=0
 WITH_SEMANTIC=0
+WITH_TTS=0
 SKIP_HUD=0
 SKIP_RUST=0
 
@@ -24,6 +26,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --with-semantic)
       WITH_SEMANTIC=1
+      shift
+      ;;
+    --with-tts)
+      WITH_TTS=1
       shift
       ;;
     --skip-stt)
@@ -113,6 +119,24 @@ if [[ "$WITH_GIGAAM" -eq 1 && ! -d "$STT_MODEL_DIR" ]]; then
 fi
 if [[ "$WITH_SEMANTIC" -eq 1 && ! -f "$ROOT/stt/models/semantic-router/model_int8.onnx" ]]; then
   echo "[install] Hint: place model_int8.onnx + tokenizer.json in stt/models/semantic-router/ (or train via stt/train/train_router.py)." >&2
+fi
+
+if [[ "$WITH_TTS" -eq 1 ]]; then
+  echo "[install] Building optional CPU-only OmniVoice TTS (libomnivoice.so)..."
+  TTS_SRC="$ROOT/tts/omnivoice.cpp"
+  if [[ ! -d "$TTS_SRC/.git" ]]; then
+    mkdir -p "$ROOT/tts/models/omnivoice"
+    git clone --recurse-submodules --depth 1 https://github.com/ServeurpersoCom/omnivoice.cpp.git "$TTS_SRC"
+  fi
+  cmake -S "$TTS_SRC" -B "$TTS_SRC/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DOMNIVOICE_SHARED=ON \
+    -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_ROCM=OFF -DGGML_METAL=OFF \
+    -DGGML_NATIVE=ON
+  cmake --build "$TTS_SRC/build" --parallel "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+  if [[ ! -f "$ROOT/tts/models/omnivoice/omnivoice-base-Q4_K_M.gguf" ]]; then
+    echo "[install] Hint: place omnivoice-base-Q4_K_M.gguf and omnivoice-tokenizer-Q4_K_M.gguf in tts/models/omnivoice/ (from https://huggingface.co/Serveurperso/OmniVoice-GGUF)." >&2
+  fi
 fi
 
 if ! grep -qx "input" < <(id -nG 2>/dev/null | tr ' ' '\n'); then

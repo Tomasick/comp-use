@@ -66,6 +66,7 @@ class VoiceController:
         self._on_task_start: Callable[[str], None] | None = None
         self._on_goal_start: Callable[[str, RouteDecision], None] | None = None
         self._on_route_log: Callable[[str, RouteResult], None] | None = None
+        self._on_interrupt: Callable[[], None] | None = None
         self._active: asyncio.Task[None] | None = None
         self._interrupting = False
         self._awaiting_answer = False
@@ -84,8 +85,14 @@ class VoiceController:
         self._on_goal_start = on_goal_start
         self._on_route_log = on_route_log
 
+    def set_interrupt_hook(self, callback: Callable[[], None] | None) -> None:
+        """Register a hook fired immediately on barge-in or voice correction."""
+        self._on_interrupt = callback
+
     def on_barge(self, word: str) -> None:
         """Interrupt active execution immediately when a stop-word is heard."""
+        if self._on_interrupt is not None:
+            self._on_interrupt()
         self._loop.call_soon_threadsafe(self._barge_on_loop, word)
 
     def _barge_on_loop(self, word: str) -> None:
@@ -95,6 +102,8 @@ class VoiceController:
 
     def on_correction(self, word: str) -> None:
         """Interrupt active step on a correction cue without suppressing the phrase."""
+        if self._on_interrupt is not None:
+            self._on_interrupt()
         self._loop.call_soon_threadsafe(self._correction_on_loop, word)
 
     def _correction_on_loop(self, word: str) -> None:

@@ -158,6 +158,13 @@ _THINKING_HINT = (
     "into «...», never worked out or mentioned as X,Y numbers in <think>."
 )
 
+_TTS_SPOKEN_HINT = (
+    "\n\n# Spoken reply style\n"
+    "Your answer!/done!/fail! text is read aloud via TTS: write numbers, percentages, "
+    "and units as spoken words in the user's language (keep RIL coordinates numeric). "
+    "When it genuinely fits a natural moment, you may sparingly include [laughter] or [sigh]."
+)
+
 
 def build_system_prompt(
     box: LetterboxSpec,
@@ -166,12 +173,14 @@ def build_system_prompt(
     timing: bool = True,
     strict_grammar: bool = True,
     effort: str = "off",
+    tts_spoken_style: bool = False,
 ) -> str:
     """Build the Qwen4 system prompt using native normalized `0..1000` coordinates."""
     del box
     time_block = _TIMING_BLOCK if timing else _UNTIMED_BLOCK
     form_block = _STRICT_FORM if strict_grammar else _FREE_FORM
     think_block = _THINKING_HINT if effort != "off" else ""
+    tts_block = _TTS_SPOKEN_HINT if tts_spoken_style else ""
 
     return f"""# Role
 You are an autonomous, proactive desktop assistant operating {machine}.
@@ -206,4 +215,4 @@ A fresh screenshot arrives automatically after every action in real time. Each t
 {form_block}
 
 # Timing
-{time_block}{think_block}"""
+{time_block}{think_block}{tts_block}"""

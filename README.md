@@ -68,6 +68,7 @@ Additional third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD
 - *(Optional, voice mode)* **TinyASR** weights (`en-ru-uk.tzf`, `silero_vad.onnx`, optional `tinylid.bin`) in `stt/models/tinyasr/`.
 - *(Optional, streaming semantic splitter/goal router)* `model_int8.onnx` + `tokenizer.json` in `stt/models/semantic-router/` (or train locally via `stt/train/train_router.py`; auto-falls back to `committed` mode if absent).
 - *(Optional, legacy STT)* **GigaAM-v4** ONNX weights in `stt/models/gigaam-v4-320ms/` (installed only with `--with-gigaam` / `-WithGigaam`).
+- *(Optional, CPU-only TTS)* **[omnivoice.cpp](https://github.com/ServeurpersoCom/omnivoice.cpp)** shared library (`./install.sh --with-tts`) + `Q4_K_M` weights from **[OmniVoice-GGUF](https://huggingface.co/Serveurperso/OmniVoice-GGUF)** in `tts/models/omnivoice/` (`0 MB` VRAM, ~1 GB RAM).
 
 #### Linux (Hyprland / Wayland)
 - Wayland compositor supporting `zwlr_screencopy_manager_v1`, `zwlr_virtual_pointer_v1`, `zwp_virtual_keyboard_v1`, and `zwlr_layer_shell_v1`.
@@ -92,6 +93,7 @@ cd comp-use
 ./install.sh                  # .venv (aiohttp) + wayland-bridge + tinyasr-worker + comp-use-hud
 ./install.sh --with-semantic  # also install CPU ONNX deps for optional semantic STT router
 ./install.sh --with-gigaam    # also install legacy CPU-only GigaAM-v4 + Silero VAD (stt/.venv)
+./install.sh --with-tts       # also build CPU-only OmniVoice TTS (libomnivoice.so)
 # Additional flags: --skip-hud | --skip-rust
 ```
 
