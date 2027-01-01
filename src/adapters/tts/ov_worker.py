@@ -19,15 +19,14 @@ from typing import Any
 from adapters.tts.ov_ffi import (
     MAX_REF_WARN_S,
     OV_CANCEL_CB,
-    OV_CHUNK_CB,
     OV_STATUS_CANCELLED,
     OV_STATUS_OK,
     OvAudio,
     OvInitParams,
     OvTtsParams,
     OvVoiceRef,
-    float_to_s16le,
     load_omnivoice_lib,
+    prepare_pcm_s16le,
     read_ovref_cache,
     read_wav_mono_24k,
     write_ovref_cache,
@@ -160,25 +159,14 @@ class _WorkerState:
         def _on_cancel(_ud: int | None) -> bool:
             return self._is_cancelled(req_id)
 
-        def _on_chunk(ptr: Any, n_samples: int, _ud: int | None) -> bool:
-            if self._is_cancelled(req_id):
-                return False
-            if n_samples > 0:
-                pcm = float_to_s16le([ptr[i] for i in range(n_samples)])
-                _emit(
-                    {"event": "pcm", "id": req_id, "b64": base64.b64encode(pcm).decode("ascii")},
-                    self.lock,
-                )
-            return True
-
         params = OvTtsParams()
         self.lib.ov_tts_default_params(ctypes.byref(params))
         params.text = text_b
         params.lang = lang_b if lang_b else None
         params.instruct = self.args.instruct.encode("utf-8") if self.args.instruct else None
         params.mg_num_step = steps
+        params.postproc = False
         params.cancel = OV_CANCEL_CB(_on_cancel)
-        params.on_chunk = OV_CHUNK_CB(_on_chunk)
         if self.ref_codes_buf is not None and self.ref_t > 0:
             params.ref_audio_tokens = ctypes.cast(
                 self.ref_codes_buf, ctypes.POINTER(ctypes.c_int32)
@@ -187,6 +175,11 @@ class _WorkerState:
             params.ref_text = self.ref_text_b
         audio = OvAudio()
         rc = self.lib.ov_synthesize(self.ctx, ctypes.byref(params), ctypes.byref(audio))
+        if rc == OV_STATUS_OK and not self._is_cancelled(req_id) and audio.n_samples > 0:
+            samples = [audio.samples[i] for i in range(audio.n_samples)]
+            pcm = prepare_pcm_s16le(samples, sample_rate=audio.sample_rate or 24000)
+            b64 = base64.b64encode(pcm).decode("ascii")
+            _emit({"event": "pcm", "id": req_id, "b64": b64}, self.lock)
         self.lib.ov_audio_free(ctypes.byref(audio))
         self._emit_synth_result(req_id, rc, round((time.perf_counter() - t0) * 1000.0, 1))
 

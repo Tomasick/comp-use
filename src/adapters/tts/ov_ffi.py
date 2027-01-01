@@ -132,6 +132,23 @@ def float_to_s16le(samples: list[float]) -> bytes:
     return struct.pack(f"<{len(samples)}h", *(round(s * 32767.0) for s in clipped))
 
 
+def prepare_pcm_s16le(samples: list[float], *, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Normalize peak gently and apply an 8 ms anti-click micro-fade (preserves edge syllables)."""
+    if not samples:
+        return b""
+    peak = max(abs(s) for s in samples)
+    gain = min(4.0, 0.65 / peak) if peak > 1e-4 else 1.0
+    out = [s * gain for s in samples]
+    fade_n = min(sample_rate * 8 // 1000, len(out) // 2)
+    if fade_n > 1:
+        denom = float(fade_n - 1)
+        for idx in range(fade_n):
+            ramp = idx / denom
+            out[idx] *= ramp
+            out[-(idx + 1)] *= ramp
+    return float_to_s16le(out)
+
+
 def _decode_pcm_frames(raw: bytes, sampwidth: int, channels: int) -> list[float]:
     if sampwidth == 2:
         ints = struct.unpack(f"<{len(raw) // 2}h", raw)

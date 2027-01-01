@@ -16,6 +16,7 @@ from adapters.tts.ov_ffi import (
     OvInitParams,
     OvTtsParams,
     load_omnivoice_lib,
+    prepare_pcm_s16le,
     read_ovref_cache,
     read_wav_mono_24k,
     write_ovref_cache,
@@ -98,6 +99,14 @@ class TtsConfigTests(unittest.TestCase):
             loaded = read_ovref_cache(cache_path, wav_path, "tok.gguf")
             self.assertEqual(loaded, (b"\x01\x00\x00\x00" * 8, 8))
             self.assertIsNone(read_ovref_cache(cache_path, wav_path, "other.gguf"))
+
+    def test_prepare_pcm_s16le_normalizes_and_micro_fades(self) -> None:
+        samples = [0.1] * 2400
+        pcm = prepare_pcm_s16le(samples, sample_rate=24000)
+        unpacked = struct.unpack(f"<{len(samples)}h", pcm)
+        self.assertEqual(unpacked[0], 0)
+        self.assertEqual(unpacked[-1], 0)
+        self.assertAlmostEqual(unpacked[1200], round(0.4 * 32767), delta=2)
 
     def test_libomnivoice_abi_if_built(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]

@@ -9,6 +9,9 @@ import sys
 from collections.abc import AsyncIterator
 from typing import Protocol
 
+_LEAD_PAD_MS = 120
+_TAIL_PAD_MS = 200
+
 
 class AudioPlayerPort(Protocol):
     """Plays streamed 16-bit LE mono PCM bytes with immediate `stop()` support."""
@@ -105,7 +108,7 @@ class SubprocessAudioPlayer:
         )
         self._proc = proc
         try:
-            await self._pump_chunks(proc, chunks)
+            await self._pump_chunks(proc, chunks, sample_rate)
         finally:
             if self._proc is proc:
                 self._proc = None
@@ -115,17 +118,30 @@ class SubprocessAudioPlayer:
             await self._close_proc(proc)
 
     async def _pump_chunks(
-        self, proc: asyncio.subprocess.Process, chunks: AsyncIterator[bytes]
+        self,
+        proc: asyncio.subprocess.Process,
+        chunks: AsyncIterator[bytes],
+        sample_rate: int,
     ) -> None:
         if proc.stdin is None:
             return
+        wrote_any = False
+        lead_pad = b"\x00" * (sample_rate * 2 * _LEAD_PAD_MS // 1000)
+        tail_pad = b"\x00" * (sample_rate * 2 * _TAIL_PAD_MS // 1000)
         async for chunk in chunks:
             if self._stopped or proc.returncode is not None:
                 return
             if not chunk:
                 continue
             try:
+                if not wrote_any:
+                    proc.stdin.write(lead_pad)
+                    wrote_any = True
                 proc.stdin.write(chunk)
                 await proc.stdin.drain()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
+        if wrote_any and not self._stopped and proc.returncode is None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                proc.stdin.write(tail_pad)
+                await proc.stdin.drain()

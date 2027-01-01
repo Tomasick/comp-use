@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 
-_MIN_CHUNK_NONSPACE = 38
-_CLAUSE_CHUNK_NONSPACE = 45
-_MAX_CHUNK_CHARS = 85
+_MIN_CHUNK_NONSPACE = 18
+_CLAUSE_CHUNK_NONSPACE = 120
+_MAX_CHUNK_CHARS = 180
 _ABBREVIATIONS = frozenset({"т.д.", "т.п.", "г.", "см.", "ул.", "д.", "др.", "стр.", "рис."})
 _ALLOWED_TAGS = frozenset({"[laughter]", "[sigh]", "[chuckle]", "[gasp]", "[cough]", "[yawn]"})
 _TAG_RE = re.compile(r"\[([a-z]+)\]", re.IGNORECASE)
@@ -292,7 +292,10 @@ class TtsChunker:
                     chunks.append(chunk)
                 scan_from = 0
                 continue
-            if (soft := self._find_soft_or_hard_cut()) is not None:
+            if (
+                len(self._pending) > self._max_chars
+                and (soft := self._find_soft_or_hard_cut()) is not None
+            ):
                 if chunk := self._pop_at(soft):
                     chunks.append(chunk)
                 scan_from = 0

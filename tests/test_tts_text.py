@@ -65,10 +65,13 @@ class TtsTextTests(unittest.TestCase):
             "чистка ушей, массаж ушей и поддувание."
         )
         chunks = TtsChunker().finish(text)
-        self.assertGreaterEqual(len(chunks), 2)
-        self.assertGreater(len(chunks[0]), 40)
-        for chunk in chunks:
-            self.assertLessEqual(len(chunk), 90, f"chunk too long: {len(chunk)} -> {chunk!r}")
+        self.assertEqual(len(chunks), 2)
+        self.assertTrue(chunks[0].endswith("..."))
+        self.assertEqual(" ".join(chunks).split(), text.split())
+
+    def test_chunker_keeps_normal_sentence_with_colon_and_commas_intact(self) -> None:
+        sentence = "Это видео: чистка ушей, массаж ушей и поддувание в образе персонажа."
+        self.assertEqual(TtsChunker().finish(sentence), [sentence])
 
     def test_chunker_splits_long_multi_clause_russian_sentence(self) -> None:
         long_text = (
@@ -80,9 +83,9 @@ class TtsTextTests(unittest.TestCase):
         )
         chunker = TtsChunker()
         chunks = chunker.finish(long_text)
-        self.assertGreaterEqual(len(chunks), 4)
+        self.assertGreaterEqual(len(chunks), 2)
         for chunk in chunks:
-            self.assertLessEqual(len(chunk), 90, f"chunk too long: {len(chunk)} -> {chunk!r}")
+            self.assertLessEqual(len(chunk), 185, f"chunk too long: {len(chunk)} -> {chunk!r}")
         self.assertEqual(" ".join(chunks).split(), long_text.split())
 
 
