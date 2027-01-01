@@ -187,6 +187,19 @@ class SessionInterruptTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(desktop.executed[0], RilText("bash '/a/b.sh'"))
         self.assertEqual(session.history.turns[0].reply, """«type!"bash '/a/b.sh'"»""")
 
+        desktop2 = FakeDesktop()
+        inference2 = _ScriptedInference(
+            [
+                r"""«type!"bash '/a/b.sh'\"</think>"»""",
+                '«done!"ok"»',
+            ]
+        )
+        session2 = AgentSession(desktop2, inference2, config=HarnessConfig(settle_ms=0))
+        res2 = await session2.run_task("run script 2")
+        self.assertEqual(res2.status, "done")
+        self.assertEqual(desktop2.executed[0], RilText("bash '/a/b.sh'"))
+        self.assertEqual(session2.history.turns[0].reply, """«type!"bash '/a/b.sh'"»""")
+
 
 if __name__ == "__main__":
     unittest.main()

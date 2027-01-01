@@ -1,4 +1,4 @@
-"""Sanitizer stripping leaked RIL/tool suffixes from `type!"..."` payloads (Layer 0)."""
+"""Sanitizer stripping leaked RIL/control suffixes from `type!"..."` payloads (Layer 0)."""
 
 from __future__ import annotations
 
@@ -10,15 +10,23 @@ _RIL_EVENTS = (
     "click|right|middle|double|triple|move|drag|scroll|"
     "key|keydown|keyup|mousedown|mouseup|type|answer|pause|wait|noop|done|fail|note"
 )
+_CONTROL_TAG = (
+    r"</?(?:think|tool_call|tool_response|assistant|system|user|function_call"
+    r"|ctrl[^>\n\r]{0,16})>|<\|[a-zA-Z0-9_]+\|>"
+)
 _MARKER = (
-    rf"(?:</?tool_call>|(?<=\\u00[aAbB][bB])(?:{_RIL_EVENTS})!"
+    rf"(?:{_CONTROL_TAG}|(?<=\\u00[aAbB][bB])(?:{_RIL_EVENTS})!"
     rf"|(?<![A-Za-z0-9_])(?:{_RIL_EVENTS})!)"
 )
 _GLUE = r"(?:[\s+›>;”'\[\]\)\(,]|\breturn\b|\benter\b|\\u00[aAbB][bB])"
-_LEAK_WITH_QUOTE_RE = re.compile(rf'(?<!\\)(?:\\\\)*(\\")' rf"{_GLUE}*" rf"{_MARKER}[^\n\r]*$")
+_LEAK_WITH_QUOTE_RE = re.compile(rf'(?<!\\)(?:\\\\)*(\\")' rf"{_GLUE}*" rf"{_MARKER}.*$", re.DOTALL)
 _LEAK_BARE_RE = re.compile(
-    rf"(?:[›;]|(?<!<)>(?!>))\s*(?:{_RIL_EVENTS})![^\n\r]*$|</?tool_call>[^\n\r]*$"
+    rf"(?:[›;]|(?<!<)>(?!>))\s*(?:{_RIL_EVENTS})!.*$|(?:{_CONTROL_TAG}).*$",
+    re.DOTALL,
 )
+_ESCAPED_QUOTE_RE = re.compile(r'(?<!\\)(?:\\\\)*(\\")')
+_ODD_QUOTE_DELIMS = frozenset("›»”」』》〉>;<")
+_BRACKET_PAIRS = {"」": "「", "』": "『", "》": "《", "〉": "〈", "›": "‹"}
 _TYPED_REPLY_RE = re.compile(r'^«type!"((?:[^"\\]|\\.)*)"(.*)$', re.DOTALL)
 
 
@@ -44,8 +52,24 @@ def decode_ril_string(raw: str) -> str:
     return "".join(out)
 
 
+def _cut_unpaired_quote_tail(raw_body: str) -> int | None:
+    """Return cut offset when an unpaired trailing `\\\"` marks a GBNF closing-quote desync."""
+    quotes = [m.start(1) for m in _ESCAPED_QUOTE_RE.finditer(raw_body)]
+    if len(quotes) % 2 == 0:
+        return None
+    last_q = quotes[-1]
+    tail = raw_body[last_q + 2 :]
+    tail_s = tail.lstrip()
+    prev_ch = raw_body[last_q - 1] if last_q > 0 else ""
+    if (not tail and prev_ch and not (prev_ch.isdigit() or prev_ch.isspace())) or (
+        tail_s and tail_s[0] in _ODD_QUOTE_DELIMS
+    ):
+        return last_q
+    return None
+
+
 def sanitize_typed_raw_body(raw_body: str) -> tuple[str, str | None]:
-    """Strip a leaked trailing RIL/tool suffix from a raw escaped `type!` string body.
+    """Strip a leaked trailing RIL/control suffix from a raw escaped `type!` string body.
 
     Returns `(clean_raw_body, stripped_tail)` where `stripped_tail` is `None` if clean.
     """
@@ -53,10 +77,15 @@ def sanitize_typed_raw_body(raw_body: str) -> tuple[str, str | None]:
     if match is not None:
         cut = match.start(1)
         return raw_body[:cut], raw_body[cut:]
+    odd_cut = _cut_unpaired_quote_tail(raw_body)
+    if odd_cut is not None:
+        return raw_body[:odd_cut], raw_body[odd_cut:]
     bare_match = _LEAK_BARE_RE.search(raw_body)
     if bare_match is not None:
         cut = bare_match.start()
         return raw_body[:cut], raw_body[cut:]
+    if raw_body and raw_body[-1] in _BRACKET_PAIRS and _BRACKET_PAIRS[raw_body[-1]] not in raw_body:
+        return raw_body[:-1], raw_body[-1]
     return raw_body, None
 
 
