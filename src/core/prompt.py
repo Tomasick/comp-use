@@ -62,11 +62,13 @@ _FREE_FORM = (
 )
 
 _COORDS_BLOCK = """# Screen and coordinates
-* Use a normalized 1000x1000 grid (integers 0..1000) regardless of the monitor's actual size:
-  (0,0) top-left, (500,500) center, (1000,1000) bottom-right.
+* Your native visual coordinates are already on a normalized 1000x1000 grid (integers 0..1000)
+  regardless of monitor size: (0,0) top-left, (500,500) center, (1000,1000) bottom-right.
+* NEVER convert, divide, or rescale coordinates (no x/W*1000 or y/H*1000).
 * Applies to all pointer actions: clicks, move, drag (X1,Y1 to X2,Y2), and scroll at a point.
-* Always read X,Y fresh from the newest screenshot; never reuse or rescale old coordinates.
-* Aim at the target center. If your last pointer action missed, adjust X,Y from the red (+)."""
+* Read X,Y fresh from the newest screenshot; never reuse coordinates from earlier turns.
+* Aim at the target center. If your last pointer action missed, compare the red (+) against the
+  target center on BOTH axes — X (left/right) and Y (up/down) — and shift X and Y to hit it."""
 
 _RULES_BLOCK = """# Rules (in priority order)
 1. Destructive actions (HARD STOP). Never perform an irreversible or high-risk action on your
@@ -151,8 +153,10 @@ Page is still loading right after clicking a link → «noop!»"""
 _THINKING_HINT = (
     "\n\n# Thinking\n"
     '<think> is erased on compaction — save durable facts via ;note!"fact". '
-    "In 1–2 short sentences: state what changed (and any red (+) offset from the target), "
-    "your current goal, and the exact next action."
+    "Your native visual coordinates are already 0..1000: NEVER convert, divide, or rescale them "
+    "in <think> (no x/W*1000 or y/H*1000). "
+    "In 1–2 short sentences: state what changed (comparing red (+) to the target center on both X "
+    "left/right and Y up/down), your current goal, and the exact next action."
 )
 
 
