@@ -130,6 +130,26 @@ class RilReaderTest(unittest.TestCase):
         )
         self.assertIsNone(extract_ending('«scroll!-5;note!"fact"»'))
 
+    def test_typed_leak_stripped_with_chunk_invariance(self) -> None:
+        program = r"""«type!"bash '/a/b.sh'\"›key!return›noop!›note!"»"""
+        expected = [RilText("bash '/a/b.sh'")]
+        self.assertEqual(_collapse_text(_feed_chunks([program])), expected)
+        self.assertEqual(_collapse_text(_feed_chunks(list(program))), expected)
+        rng = random.Random(7)
+        for _ in range(5):
+            chunks: list[str] = []
+            pos = 0
+            while pos < len(program):
+                end = pos + rng.randint(1, 5)
+                chunks.append(program[pos:end])
+                pos = end
+            self.assertEqual(_collapse_text(_feed_chunks(chunks)), expected)
+
+        garbage_steps = _feed_chunks([r"""«type!"\"›noop!›note!"»"""])
+        self.assertEqual(len(garbage_steps), 1)
+        self.assertIsInstance(garbage_steps[0], RilBad)
+        self.assertIsNotNone(validate_step(garbage_steps[0]))
+
 
 if __name__ == "__main__":
     unittest.main()

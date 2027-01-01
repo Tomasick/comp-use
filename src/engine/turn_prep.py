@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from adapters.basalt_proto import BasaltDelta, BasaltRequestOptions
@@ -15,6 +15,7 @@ from core.coords import check_pointer_ready, validate_step_coords
 from core.loop_filter import detect_repetition_loop, sanitize_loop_reply
 from core.ril_program import classify_closing, extract_ending, extract_program
 from core.ril_reader import validate_step
+from core.ril_sanitize import sanitize_typed_reply
 from core.types import HarnessConfig, LetterboxSpec, RilEvent, RilStep
 from engine.history_models import HistoryTurn
 from engine.input_guard import BridgeInputGuard
@@ -118,25 +119,19 @@ def maybe_abort_loop(st: StreamState) -> bool:
 
 
 def finalize_reply(reply: str, st: StreamState, metrics: TurnMetrics) -> tuple[str, TurnMetrics]:
-    """Sanitize a completed turn reply if a repetition loop slipped through at finish."""
+    """Sanitize a completed turn reply for repetition loops and leaked RIL suffixes."""
     if st.error is not None:
+        clean_typed, stripped = sanitize_typed_reply(reply)
+        if stripped is not None:
+            return clean_typed, replace(metrics, action_text=clean_typed)
         return reply, metrics
     clean, loop_err = sanitize_loop_reply(reply, finish_reason=metrics.finish_reason)
-    if loop_err is None:
-        return reply, metrics
-    return clean, TurnMetrics(
-        metrics.turn_id,
-        metrics.frame_changed,
-        metrics.ttft_ms,
-        metrics.total_ms,
-        metrics.prompt_tokens,
-        metrics.completion_tokens,
-        metrics.cached_tokens,
-        metrics.finish_reason,
-        clean,
-        loop_err,
-        metrics.collapsed_images,
-    )
+    if loop_err is not None:
+        return clean, replace(metrics, action_text=clean, error=loop_err)
+    clean_typed, stripped = sanitize_typed_reply(reply)
+    if stripped is not None:
+        return clean_typed, replace(metrics, action_text=clean_typed)
+    return reply, metrics
 
 
 @dataclass(frozen=True, slots=True)

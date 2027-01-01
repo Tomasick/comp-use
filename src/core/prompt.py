@@ -108,6 +108,8 @@ key!ctrl,a: press keys in order, release in reverse; names separated by commas (
 right, up, down; digits: "1".."9"). Quote non-identifier keys: key!ctrl,"+".
 keydown!KEY / keyup!KEY: hold / release keys; bare keyup! releases all held keys.
 type!"text": type a quoted UTF-8 string. Escape literal « and » as \\\\u00ab and \\\\u00bb.
+  Close the string with an unescaped " — NEVER escape the closing " or put RIL commands
+  (key!, noop!, ;note!) inside the text; press return on the next turn.
 scroll!N or scroll!N,X,Y: signed wheel steps -10..10 (NEGATIVE = scroll DOWN, POSITIVE = scroll UP;
   e.g. scroll!-5,500,500 scrolls down).
 noop!: change nothing and wait for the next screenshot.
@@ -115,8 +117,8 @@ noop!: change nothing and wait for the next screenshot.
   (<= 15-20 tokens). Use ONLY to record an important fact about to leave the screen (price, ID,
   error text) or a confirmed failed method ("Shift+D did not work - no focus").
   NEVER write plans, guesses, or hypotheses in note!. Omit on routine clicks and keys.
-answer!"text": say something to the user (question or requested information).
-done!"text": finish successfully with a short summary of what you did or found.
+answer!"text": say something to the user (use single quotes '...' inside text, not ").
+done!"text": finish successfully with a short summary (use single quotes '...' inside text, not ").
 fail!"text": finish unsuccessfully and briefly say why."""
 
 _EXAMPLES_BLOCK = """# Examples (one response per screenshot)

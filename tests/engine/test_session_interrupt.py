@@ -9,7 +9,7 @@ from typing import Any
 
 from adapters.basalt_proto import BasaltDelta, BasaltRequestOptions
 from core.trace import TurnTrace
-from core.types import HarnessConfig
+from core.types import HarnessConfig, RilText
 from engine.ports import SessionHooks
 from engine.session import AgentSession
 from tests.engine.test_session import FakeDesktop
@@ -150,6 +150,42 @@ class SessionInterruptTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(events), 1)
             self.assertEqual(events[0].status, "interrupted")
             self.assertEqual(events[0].text, "shutdown")
+
+    async def test_session_strips_leaked_ril_tail_from_typed_execution_and_history(self) -> None:
+        class _ScriptedInference:
+            def __init__(self, replies: list[str]) -> None:
+                self.session_id = "sess-leak"
+                self._replies = list(replies)
+
+            def new_session(self) -> str:
+                return self.session_id
+
+            async def stream_chat(
+                self,
+                messages: list[dict[str, Any]],
+                options: BasaltRequestOptions,
+                *,
+                cancel_event: asyncio.Event | None = None,
+                trace: TurnTrace | None = None,
+                timeout_s: float | None = None,
+            ) -> AsyncIterator[BasaltDelta]:
+                del messages, options, cancel_event, trace, timeout_s
+                text = self._replies.pop(0)
+                yield BasaltDelta(text=text, finished=True, finish_reason="stop")
+
+        desktop = FakeDesktop()
+        inference = _ScriptedInference(
+            [
+                r"""«type!"bash '/a/b.sh'\"›key!return›noop!›note!"»""",
+                '«done!"ok"»',
+            ]
+        )
+        session = AgentSession(desktop, inference, config=HarnessConfig(settle_ms=0))
+
+        res = await session.run_task("run script")
+        self.assertEqual(res.status, "done")
+        self.assertEqual(desktop.executed[0], RilText("bash '/a/b.sh'"))
+        self.assertEqual(session.history.turns[0].reply, """«type!"bash '/a/b.sh'"»""")
 
 
 if __name__ == "__main__":

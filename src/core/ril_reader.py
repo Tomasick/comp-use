@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 from core.ril_keys import MODIFIERS, is_valid_key
+from core.ril_sanitize import decode_ril_string, sanitize_typed_raw_body
 from core.types import RilBad, RilEvent, RilStep, RilText
 
 _SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
@@ -27,6 +28,7 @@ class RilReader:
         self._escape = ""
         self._out: list[RilStep] = []
         self._run = ""
+        self._raw_run = ""
         self._handlers = {
             "outside": self._on_outside,
             "name": self._on_name,
@@ -67,6 +69,8 @@ class RilReader:
         self._args = []
         self._keys = []
         self._word = ""
+        self._run = ""
+        self._raw_run = ""
         self._in_keys = False
         self._state = "outside" if ch == "»" else "broken"
 
@@ -140,13 +144,21 @@ class RilReader:
 
     def _on_typed(self, ch: str) -> None:
         decoded, done = self._decode_string_char(ch)
-        if decoded:
-            self._run += decoded
-        if done:
-            if self._run:
-                self._out.append(RilText(self._run))
-                self._run = ""
-            self._state = "after"
+        if not done:
+            self._raw_run += ch
+            if decoded:
+                self._run += decoded
+            return
+        raw_body, decoded_body = self._raw_run, self._run
+        self._raw_run = ""
+        self._run = ""
+        clean_raw, stripped = sanitize_typed_raw_body(raw_body)
+        if stripped is not None:
+            cleaned = decode_ril_string(clean_raw)
+            self._out.append(RilText(cleaned) if cleaned else RilBad(raw_body))
+        elif decoded_body:
+            self._out.append(RilText(decoded_body))
+        self._state = "after"
 
     def _on_after(self, ch: str) -> None:
         if ch in (">", ";"):
