@@ -61,7 +61,17 @@ def extract_focus_point(
     return None
 
 
+FAST_EXIT_DIFF_PCT = 0.03
+
+
+def _is_major_change(frame: object) -> bool:
+    """Return True when tile diff meets `FAST_EXIT_DIFF_PCT` (popup, tab switch, video)."""
+    pct = getattr(frame, "changed_pct", None)
+    return isinstance(pct, (int, float)) and pct >= FAST_EXIT_DIFF_PCT
+
+
 __all__ = [
+    "FAST_EXIT_DIFF_PCT",
     "SettlePlan",
     "adjust_plan_for_elapsed",
     "cancellable_sleep",
@@ -109,7 +119,7 @@ async def _poll_first_change[TFrame: _FrameLike](
     while not cancel_event.is_set():
         frame = await asyncio.to_thread(probe_fn)
         if frame.changed:
-            if getattr(frame, "roi_changed", None) is True:
+            if _is_major_change(frame):
                 return await _finish_settled(frame, encode_cached_fn, cancel_event)
             settled = await _debounce_frame(frame, probe_fn, cancel_event, plan.debounce_ms)
             return await _finish_settled(settled, encode_cached_fn, cancel_event)

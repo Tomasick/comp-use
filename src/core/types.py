@@ -120,7 +120,7 @@ class HarnessConfig:
     presence_penalty: float = 0.0
     repetition_penalty: float = 1.0
     penalty_last_n: int = 64
-    reasoning_budget_tokens: int = 256
+    reasoning_budget_tokens: int = 512
     language: str = "en"
     min_press_gap_ms: int = 90
     repeat_cooldown_ms: int = 450

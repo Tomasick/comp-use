@@ -21,6 +21,7 @@ from engine.settle import adjust_plan_for_elapsed, extract_focus_point, wait_for
 class _RoiFrame:
     changed: bool
     roi_changed: bool | None = None
+    changed_pct: float | None = None
 
 
 class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
@@ -44,19 +45,19 @@ class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(extract_focus_point(RilEvent("key", ("return",)), (500, 500)))
 
-    async def test_roi_changed_true_skips_debounce_poll(self) -> None:
+    async def test_major_changed_pct_skips_debounce_even_without_roi(self) -> None:
         probes = 0
         encoded = 0
 
         def _probe() -> _RoiFrame:
             nonlocal probes
             probes += 1
-            return _RoiFrame(changed=True, roi_changed=True)
+            return _RoiFrame(changed=True, roi_changed=False, changed_pct=0.05)
 
         def _encode() -> _RoiFrame:
             nonlocal encoded
             encoded += 1
-            return _RoiFrame(changed=True, roi_changed=True)
+            return _RoiFrame(changed=True, roi_changed=False, changed_pct=0.05)
 
         plan = SettlePlan(
             initial_ms=0, max_wait_ms=200, poll_ms=20, debounce_ms=50, mode="first_change"
@@ -68,13 +69,37 @@ class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(probes, 1)
         self.assertEqual(encoded, 1)
 
-    async def test_roi_changed_false_keeps_debounce_poll(self) -> None:
+    async def test_minor_changed_pct_keeps_debounce_even_when_roi_changed(self) -> None:
+        probes = 0
+        encoded = 0
+
+        def _probe() -> _RoiFrame:
+            nonlocal probes
+            probes += 1
+            return _RoiFrame(changed=True, roi_changed=True, changed_pct=0.007)
+
+        def _encode() -> _RoiFrame:
+            nonlocal encoded
+            encoded += 1
+            return _RoiFrame(changed=True, roi_changed=True, changed_pct=0.007)
+
+        plan = SettlePlan(
+            initial_ms=0, max_wait_ms=200, poll_ms=20, debounce_ms=10, mode="first_change"
+        )
+        res = await wait_for_settled_frame(
+            _probe, asyncio.Event(), plan, probe_fn=_probe, encode_cached_fn=_encode
+        )
+        self.assertIsNotNone(res)
+        self.assertEqual(probes, 2)
+        self.assertEqual(encoded, 1)
+
+    async def test_missing_changed_pct_keeps_debounce_fallback(self) -> None:
         probes = 0
 
         def _probe() -> _RoiFrame:
             nonlocal probes
             probes += 1
-            return _RoiFrame(changed=True, roi_changed=False)
+            return _RoiFrame(changed=True, roi_changed=True, changed_pct=None)
 
         plan = SettlePlan(
             initial_ms=0, max_wait_ms=200, poll_ms=20, debounce_ms=10, mode="first_change"

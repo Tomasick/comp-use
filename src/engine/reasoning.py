@@ -68,9 +68,14 @@ def compress_reasoning(text: str, *, max_chars: int = 180) -> str:
 
 
 def prepare_turn_reasoning(raw_reasoning: str, actual_tokens: int | None) -> tuple[str, int]:
-    """Return `(reasoning, token_count)` preserving wrap-up text for exact KV-cache reuse."""
+    """Return `(reasoning, token_count)` preserving normal reasoning for KV-cache reuse.
+
+    Budget-truncated reasoning containing `BASALT_WRAP_UP` is dropped at commit time so it
+    cannot poison subsequent turns; the KV prefix up through the user message and its image
+    stays intact, re-prefilling only the short assistant action of the current turn.
+    """
     cleaned = raw_reasoning.strip()
-    if not cleaned:
+    if not cleaned or BASALT_WRAP_UP in cleaned:
         return "", 0
     if actual_tokens is not None and actual_tokens > 0:
         return cleaned, actual_tokens

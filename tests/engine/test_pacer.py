@@ -19,16 +19,7 @@ class ActionPacerTest(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_profile_classifies_all_action_modes(self) -> None:
-        prof = PacingProfile.from_config(
-            HarnessConfig(
-                settle_ms=25,
-                click_settle_ms=160,
-                move_settle_ms=120,
-                scroll_settle_ms=260,
-                nav_settle_ms=260,
-                noop_wait_ms=350,
-            )
-        )
+        prof = PacingProfile.from_config(HarnessConfig(settle_ms=25))
         for ev, reply in (
             (RilEvent("key", ("escape",)), "«key!escape»"),
             (RilEvent("key", ("esc",)), "«key!esc»"),
@@ -37,35 +28,30 @@ class ActionPacerTest(unittest.IsolatedAsyncioTestCase):
             (RilEvent("key", ("return",)), "«key!return»"),
         ):
             plan = prof.plan_settle(ev, reply)
-            self.assertEqual((plan.mode, plan.max_wait_ms), ("first_change", 260), reply)
+            self.assertEqual(
+                (plan.mode, plan.max_wait_ms, plan.debounce_ms), ("first_change", 260, 40)
+            )
             self.assertGreater(plan.poll_ms, 0, reply)
 
-        click_p = prof.plan_settle(RilEvent("click", ("10", "20")), "«click!10,20»")
-        self.assertEqual(
-            (click_p.mode, click_p.initial_ms, click_p.max_wait_ms, click_p.debounce_ms),
-            ("first_change", 80, 160, 15),
-        )
-        scroll_p = prof.plan_settle(RilEvent("scroll", ("-2", "500", "500")), "«scroll!-2,500,500»")
-        self.assertEqual(
-            (scroll_p.mode, scroll_p.initial_ms, scroll_p.max_wait_ms),
-            ("stabilize", 60, 260),
-        )
-        drag_p = prof.plan_settle(RilEvent("drag", ("10", "10", "90", "90")), "«drag!10,10,90,90»")
-        self.assertEqual(
-            (drag_p.mode, drag_p.initial_ms, drag_p.max_wait_ms), ("stabilize", 40, 180)
-        )
-        move_p = prof.plan_settle(RilEvent("move", ("500", "500")), "«move!500,500»")
-        self.assertEqual(
-            (move_p.mode, move_p.initial_ms, move_p.max_wait_ms), ("first_change", 35, 120)
-        )
-        key_p = prof.plan_settle(RilEvent("key", ("a",)), "«key!a»")
-        self.assertEqual(
-            (key_p.mode, key_p.initial_ms, key_p.max_wait_ms), ("first_change", 25, 120)
-        )
-        type_p = prof.plan_settle(None, '«type!"hi"»')
-        self.assertEqual(
-            (type_p.mode, type_p.initial_ms, type_p.max_wait_ms), ("first_change", 25, 100)
-        )
+        for ev, reply, expected in (
+            (RilEvent("noop"), "«noop!»", ("first_change", 40, 350, 40)),
+            (RilEvent("click", ("10", "20")), "«click!10,20»", ("first_change", 80, 160, 40)),
+            (
+                RilEvent("scroll", ("-2", "500", "500")),
+                "«scroll!-2,500,500»",
+                ("stabilize", 60, 260, 0),
+            ),
+            (
+                RilEvent("drag", ("10", "10", "90", "90")),
+                "«drag!10,10,90,90»",
+                ("stabilize", 40, 180, 0),
+            ),
+            (RilEvent("move", ("500", "500")), "«move!500,500»", ("first_change", 35, 120, 0)),
+            (RilEvent("key", ("a",)), "«key!a»", ("first_change", 25, 120, 0)),
+            (None, '«type!"hi"»', ("first_change", 25, 100, 0)),
+        ):
+            p = prof.plan_settle(ev, reply)
+            self.assertEqual((p.mode, p.initial_ms, p.max_wait_ms, p.debounce_ms), expected, reply)
 
     def test_pre_delay_enforces_min_gap_and_anti_double_press(self) -> None:
         now = 1000.0

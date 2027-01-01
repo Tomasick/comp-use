@@ -8,7 +8,9 @@ import unittest
 from dataclasses import dataclass
 
 from core.types import HarnessConfig
+from engine.pacer import SettlePlan
 from engine.settle import (
+    FAST_EXIT_DIFF_PCT,
     cancellable_sleep,
     compute_settle_plan,
     wait_for_settled_frame,
@@ -19,6 +21,7 @@ from engine.settle import (
 class _FakeFrame:
     seq: int
     changed: bool
+    changed_pct: float | None = None
 
 
 class SettleTimingTest(unittest.IsolatedAsyncioTestCase):
@@ -185,6 +188,50 @@ class SettleTimingTest(unittest.IsolatedAsyncioTestCase):
         )
         assert res_static is not None
         self.assertEqual((res_static.changed, counts[1]), (False, 0))
+
+    async def test_fast_exit_diff_pct_threshold_boundary(self) -> None:
+        plan = SettlePlan(
+            initial_ms=0, max_wait_ms=200, poll_ms=20, debounce_ms=10, mode="first_change"
+        )
+        below_counts = [0, 0]
+
+        def _probe_below() -> _FakeFrame:
+            below_counts[0] += 1
+            return _FakeFrame(below_counts[0], True, changed_pct=FAST_EXIT_DIFF_PCT - 0.001)
+
+        def _encode_below() -> _FakeFrame:
+            below_counts[1] += 1
+            return _FakeFrame(99, True, changed_pct=FAST_EXIT_DIFF_PCT - 0.001)
+
+        res_below = await wait_for_settled_frame(
+            _encode_below,
+            asyncio.Event(),
+            plan,
+            probe_fn=_probe_below,
+            encode_cached_fn=_encode_below,
+        )
+        assert res_below is not None
+        self.assertEqual(below_counts, [2, 1])
+
+        at_counts = [0, 0]
+
+        def _probe_at() -> _FakeFrame:
+            at_counts[0] += 1
+            return _FakeFrame(at_counts[0], True, changed_pct=FAST_EXIT_DIFF_PCT)
+
+        def _encode_at() -> _FakeFrame:
+            at_counts[1] += 1
+            return _FakeFrame(100, True, changed_pct=FAST_EXIT_DIFF_PCT)
+
+        res_at = await wait_for_settled_frame(
+            _encode_at,
+            asyncio.Event(),
+            plan,
+            probe_fn=_probe_at,
+            encode_cached_fn=_encode_at,
+        )
+        assert res_at is not None
+        self.assertEqual(at_counts, [1, 1])
 
 
 if __name__ == "__main__":

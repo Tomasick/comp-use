@@ -67,9 +67,9 @@ _COORDS_BLOCK = """# Screen and coordinates
   fresh from the newest screenshot — never reuse or rescale coordinates from earlier turns without
   checking them against the current image.
 * Aim at the visual center of buttons, links, icons and input fields, never their edges.
-* A bright red crosshair (+) marks the current pointer position. Before retrying a click that did
-  not work, check where (+) actually landed relative to the target (above, below, left or right)
-  and shift X and/or Y toward the target center instead of repeating the same coordinates."""
+* A bright red crosshair (+) marks where your last click landed. If your last click did not hit
+  what you wanted, orient from (+) and shift X/Y toward the target instead of repeating the same
+  coordinates."""
 
 _RULES_BLOCK = """# Rules (in priority order)
 1. Safety. Before a genuinely irreversible action (deleting files, closing unsaved work,

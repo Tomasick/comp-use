@@ -66,7 +66,7 @@ class ReasoningHelpersTest(unittest.TestCase):
         self.assertIn("Click the input box", compressed)
         self.assertEqual(compress_reasoning(BASALT_WRAP_UP), "")
 
-    def test_prepare_turn_reasoning_preserves_wrap_up_for_kv_cache(self) -> None:
+    def test_prepare_turn_reasoning_drops_wrap_up_to_prevent_poisoning(self) -> None:
         self.assertEqual(prepare_turn_reasoning("", 10), ("", 0))
         self.assertEqual(prepare_turn_reasoning("   \n  ", 25), ("", 0))
         self.assertEqual(
@@ -74,16 +74,16 @@ class ReasoningHelpersTest(unittest.TestCase):
             ("Click the button.", 42),
         )
         wrapped = f"Click the button.\n\n{BASALT_WRAP_UP}"
-        cleaned, tokens = prepare_turn_reasoning(wrapped, 96)
-        self.assertEqual(cleaned, wrapped)
-        self.assertEqual(tokens, 96)
+        self.assertEqual(prepare_turn_reasoning(wrapped, 96), ("", 0))
+        self.assertEqual(prepare_turn_reasoning(BASALT_WRAP_UP, 96), ("", 0))
+        self.assertEqual(prepare_turn_reasoning(f"  {BASALT_WRAP_UP}  ", 96), ("", 0))
         cleaned_no_sse, est_no_sse = prepare_turn_reasoning("Открыть чат.", None)
         self.assertEqual(cleaned_no_sse, "Открыть чат.")
         self.assertEqual(est_no_sse, estimate_tokens("Открыть чат."))
 
 
 class SessionReasoningHistoryTest(unittest.IsolatedAsyncioTestCase):
-    async def test_reasoning_history_preserves_wrap_up_for_kv_cache(self) -> None:
+    async def test_reasoning_history_drops_wrap_up_to_prevent_poisoning(self) -> None:
         d = BasaltDelta
         desktop = FakeDesktop()
         raw_r = f"Open Artyom chat.\n\n{BASALT_WRAP_UP}"
@@ -113,9 +113,13 @@ class SessionReasoningHistoryTest(unittest.IsolatedAsyncioTestCase):
         session = AgentSession(desktop, inference, config=HarnessConfig(effort="low", settle_ms=0))
         res1 = await session.run_task("Write Artyom")
         self.assertEqual(res1.records[0].reasoning, raw_r)
-        self.assertEqual(inference.calls[1][2]["reasoning_content"], raw_r)
+        self.assertEqual(session.history.turns[0].reasoning, "")
+        self.assertEqual(session.history.turns[0].reasoning_tokens, 0)
+        self.assertNotIn("reasoning_content", inference.calls[1][2])
+        self.assertEqual(session.history.turns[1].reasoning, "Now type message.")
         self.assertEqual(session.history.turns[1].reasoning_tokens, 5)
         await session.run_task("No reasoning turn")
+        self.assertEqual(inference.calls[2][4]["reasoning_content"], "Now type message.")
         self.assertNotIn("reasoning_content", inference.calls[2][-1])
 
 

@@ -127,14 +127,14 @@ class PacingProfile:
             return fixed
         if kind == "noop":
             return SettlePlan(
-                min(40, self.wait_ms), self.wait_ms, poll_ms=35, debounce_ms=25, mode="first_change"
+                min(40, self.wait_ms), self.wait_ms, poll_ms=35, debounce_ms=40, mode="first_change"
             )
         if kind == "transition":
             return SettlePlan(
                 min(40, self.transition_ms),
                 self.transition_ms,
                 poll_ms=30,
-                debounce_ms=20,
+                debounce_ms=40,
                 mode="first_change",
             )
         if kind == "scroll":
@@ -152,7 +152,7 @@ class PacingProfile:
                 min(max(self.instant_ms, 80), self.press_ms),
                 self.press_ms,
                 poll_ms=25,
-                debounce_ms=15,
+                debounce_ms=40,
                 mode="first_change",
             ),
             "key": SettlePlan(
