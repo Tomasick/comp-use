@@ -6,33 +6,25 @@ import argparse
 import asyncio
 import contextlib
 import shutil
-import sys
-from collections.abc import Callable
 from dataclasses import replace
 
 from adapters.basalt import BasaltClient
 from adapters.basalt_log import BasaltEngineLogTailer
 from adapters.desktop import create_desktop_backend
 from adapters.perfetto import export_perfetto
-from adapters.stt import (
-    SttCommonConfig,
-    SttWorker,
-    create_stt_worker,
-    get_stt_plugin,
-)
-from adapters.stt_router import STTRouter
-from adapters.stt_stream import SttLogger
 from app.cli_args import build_harness_config, build_parser, parse_cli_args
-from app.dataset import DatasetRecorder, TaskCaptureHandle
-from app.hud_bridge import HudBridge, run_voice_dry_run_with_hud, start_hud_bridge
-from app.runlog import AsyncLogSaver, LogSaveJob, make_run_dir
-from app.voice import (
-    VoiceController,
-    VoiceRouterOptions,
-    build_voice_router,
-    make_stt_log_path,
-    run_voice_dry_run,
+from app.cli_voice import (
+    GoalSaveCtx,
+    VoiceExecCtx,
+    exec_voice,
+    make_session_store,
+    make_stt_worker,
+    schedule_goal_save,
 )
+from app.dataset import DatasetRecorder
+from app.hud_bridge import HudBridge, run_voice_dry_run_with_hud, start_hud_bridge
+from app.runlog import AsyncLogSaver
+from app.voice import run_voice_dry_run
 from core.prompt import build_machine_description
 from engine.history_models import HistoryBudget
 from engine.ports import SessionHooks, SessionResult
@@ -52,27 +44,6 @@ def format_result_summary(result: SessionResult) -> str:
         f"[{result.status}] turns={len(result.turns)} "
         f"cache={cached_tot}/{prompt_tot} ({pct}) avg_ttft={avg_ttft} | {result.text}"
     )
-
-
-def _build_log_job(
-    args: argparse.Namespace,
-    session: AgentSession,
-    task: str,
-    result: SessionResult,
-    *,
-    handle: TaskCaptureHandle | None = None,
-    recorder: DatasetRecorder | None = None,
-) -> LogSaveJob:
-    out = handle.out_dir if handle is not None else make_run_dir(args.runs_dir, task)
-    sid, mon, cfg = session.inference.session_id, session.monitor.name, session.config
-    meta = {
-        "session_id": sid,
-        "monitor": mon,
-        "canvas": f"{session.box.content_w}x{session.box.content_h}",
-        "effort": cfg.effort,
-        "temperature": cfg.temperature,
-    }
-    return LogSaveJob(out, task, result, mon, sid, cfg, meta, recorder, handle)
 
 
 def _run_look(args: argparse.Namespace) -> int:
@@ -123,6 +94,25 @@ async def _attach_session_hooks(
     return hud
 
 
+async def _dispatch_command(
+    args: argparse.Namespace,
+    session: AgentSession,
+    loop: asyncio.AbstractEventLoop,
+    recorder: DatasetRecorder | None,
+    saver: AsyncLogSaver,
+    hud: HudBridge | None,
+) -> int:
+    def _on_abort(reason: str) -> None:
+        loop.call_soon_threadsafe(session.interrupt, reason)
+
+    if args.command == "run":
+        return await _exec_run(args, session, recorder, saver)
+    if args.command == "chat":
+        return await _exec_chat(args, session, recorder, saver)
+    ctx = VoiceExecCtx(session, loop, recorder, saver, format_result_summary, hud)
+    return await exec_voice(args, ctx)
+
+
 async def _run_async_mode(args: argparse.Namespace) -> int:
     cfg = build_harness_config(args)
     if args.command == "run":
@@ -152,11 +142,7 @@ async def _run_async_mode(args: argparse.Namespace) -> int:
                     loop.call_soon_threadsafe(session.interrupt, reason)
 
                 backend.transport.set_abort_handler(_on_abort)
-                if args.command == "run":
-                    return await _exec_run(args, session, recorder, saver)
-                if args.command == "chat":
-                    return await _exec_chat(args, session, recorder, saver)
-                return await _exec_voice(args, session, loop, recorder, saver, hud)
+                return await _dispatch_command(args, session, loop, recorder, saver, hud)
             finally:
                 await session.close()
     finally:
@@ -175,12 +161,14 @@ async def _exec_run(
     recorder: DatasetRecorder | None,
     saver: AsyncLogSaver,
 ) -> int:
-    handle = recorder.begin_task(make_run_dir(args.runs_dir, args.task)) if recorder else None
+    store = make_session_store(args, session)
+    goal = store.select_goal(args.task, "NEW_GOAL") if store else None
+    handle = recorder.begin_task(goal.out_dir) if (recorder and goal) else None
     result = await session.run_task(args.task, timeout_s=args.timeout, max_turns=args.max_turns)
     print(format_result_summary(result), flush=True)
-    if not args.no_log:
-        saver.schedule(
-            _build_log_job(args, session, args.task, result, handle=handle, recorder=recorder)
+    if store is not None and goal is not None:
+        schedule_goal_save(
+            GoalSaveCtx(saver, store, session, recorder), goal, result, capture_handle=handle
         )
     await saver.flush()
     return 0 if result.status == "done" else 1
@@ -192,6 +180,8 @@ async def _exec_chat(
     recorder: DatasetRecorder | None,
     saver: AsyncLogSaver,
 ) -> int:
+    store = make_session_store(args, session)
+    save_ctx = GoalSaveCtx(saver, store, session, recorder) if store is not None else None
     print(
         f"comp-use chat ({session.monitor.name}, ctx={session.history.budget.max_context}). "
         "Double-Esc to abort task, '/reset' to clear KV session, 'exit' to quit.",
@@ -210,96 +200,16 @@ async def _exec_chat(
             return 0
         if task.lower() == "/reset":
             session.reset()
+            if store is not None:
+                store.reset_active_goal()
             print("Session reset.", flush=True)
             continue
-        handle = recorder.begin_task(make_run_dir(args.runs_dir, task)) if recorder else None
+        goal = store.select_goal(task, "NEW_GOAL") if store else None
+        handle = recorder.begin_task(goal.out_dir) if (recorder and goal) else None
         result = await session.run_task(task, timeout_s=args.timeout, max_turns=args.max_turns)
         print(format_result_summary(result), flush=True)
-        if not args.no_log:
-            saver.schedule(
-                _build_log_job(args, session, task, result, handle=handle, recorder=recorder)
-            )
-
-
-def _make_worker(args: argparse.Namespace) -> SttWorker:
-    plugin = get_stt_plugin(args.stt_backend)
-    common = SttCommonConfig(
-        vad_threshold=args.vad_threshold,
-        silence_ms=args.silence_ms,
-        onset_ms=args.onset_ms,
-        preroll_ms=args.preroll_ms,
-        chunk_ms=args.chunk_ms,
-        audio_path=args.audio,
-        source=args.mic_device,
-    )
-    options = plugin.options_from_cli(args.stt_base_options[plugin.name], args)
-    return create_stt_worker(plugin.name, common, options)
-
-
-def _print_partial(e2e: str, _delta: str) -> None:
-    if e2e:
-        sys.stdout.write(f"\r[stt] {e2e[:100]:<100}")
-        sys.stdout.flush()
-
-
-def _make_voice_active_cb(
-    loop: asyncio.AbstractEventLoop, session: AgentSession
-) -> Callable[[bool], None]:
-    def _cb(active: bool) -> None:
-        loop.call_soon_threadsafe(session.notify_voice_active, active)
-
-    return _cb
-
-
-def _run_worker(worker: SttWorker, router: STTRouter) -> None:
-    worker.run(router, on_ready=lambda: print(f"{worker.backend_name} STT ready.", flush=True))
-
-
-async def _exec_voice(
-    args: argparse.Namespace,
-    session: AgentSession,
-    loop: asyncio.AbstractEventLoop,
-    recorder: DatasetRecorder | None,
-    saver: AsyncLogSaver,
-    hud: HudBridge | None = None,
-) -> int:
-    active_handle: list[TaskCaptureHandle | None] = [None]
-
-    def _on_task_start(task: str) -> None:
-        if recorder is not None:
-            active_handle[0] = recorder.begin_task(make_run_dir(args.runs_dir, task))
-
-    def _on_result(task: str, res: SessionResult) -> None:
-        print(f"\n{format_result_summary(res)}", flush=True)
-        if not args.no_log:
-            saver.schedule(
-                _build_log_job(args, session, task, res, handle=active_handle[0], recorder=recorder)
-            )
-
-    stt_log = SttLogger(make_stt_log_path(args.runs_dir)) if not args.no_trace else None
-    worker = _make_worker(args)
-    controller = VoiceController(
-        session, loop, timeout_s=args.timeout, max_turns=args.max_turns, on_result=_on_result
-    )
-    controller.set_task_start_hook(_on_task_start)
-    cb = _make_voice_active_cb(loop, session)
-    opts = VoiceRouterOptions(args.stt_stop_words, args.stt_correction_words, args.stt_stream_split)
-    router = build_voice_router(controller, stt_log, _print_partial, cb, opts)
-    if hud is not None:
-        hud.attach_stt_router(router)
-    print(f"comp-use voice ({session.monitor.name}). Say 'stop'/'стоп' or Double-Esc.", flush=True)
-    try:
-        await loop.run_in_executor(None, _run_worker, worker, router)
-        if args.audio is not None:
-            await controller.wait_idle()
-    except KeyboardInterrupt:
-        print("\nStopping voice mode...", flush=True)
-    finally:
-        worker.stop()
-        if stt_log is not None:
-            stt_log.close()
-        session.interrupt("shutdown")
-    return 0
+        if save_ctx is not None and goal is not None:
+            schedule_goal_save(save_ctx, goal, result, capture_handle=handle)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -315,11 +225,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "voice" and args.dry_run:
         if args.hud:
             return run_voice_dry_run_with_hud(
-                _make_worker(args),
+                make_stt_worker(args),
                 port=args.hud_port,
                 show_reasoning=args.hud_reasoning,
                 language=args.language,
             )
-        run_voice_dry_run(_make_worker(args))
+        run_voice_dry_run(make_stt_worker(args))
         return 0
     return asyncio.run(_run_async_mode(args))

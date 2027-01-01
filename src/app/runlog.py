@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -143,6 +144,19 @@ class AsyncLogSaver:
         task = asyncio.create_task(self._execute(job))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    def schedule_fn(self, label: Path, fn: Callable[[], Path]) -> None:
+        """Queue an arbitrary persistence callable on a worker thread."""
+        task = asyncio.create_task(self._execute_fn(label, fn))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _execute_fn(self, label: Path, fn: Callable[[], Path]) -> None:
+        try:
+            out_dir = await asyncio.to_thread(fn)
+            print(f"  log: {out_dir}", flush=True)
+        except OSError as exc:
+            print(f"  [log error] {label}: {exc}", file=sys.stderr, flush=True)
 
     async def _execute(self, job: LogSaveJob) -> None:
         try:

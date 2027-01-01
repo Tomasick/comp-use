@@ -65,7 +65,7 @@ extra_path = []
 effort = "low"
 
 # Maximum reasoning token budget per turn when effort != "off" (0 disables the cap).
-reasoning_budget = 256
+reasoning_budget = 512
 
 # Enforce UTF-8 GBNF grammar for RIL action output (recommended for reliability).
 use_grammar = true
@@ -135,11 +135,12 @@ show_reasoning = false
 backend = "tinyasr"
 
 # When to dispatch speech to the agent:
-#   "committed" — only immutable worker commits (e.g. TinyASR Event::Commit) or voice_end (default)
+#   "semantic"  — async CPU ONNX mmBERT-small clause splitter + goal router (auto-falls back to "committed")
+#   "committed" — only immutable worker commits (e.g. TinyASR Event::Commit) or voice_end
 #   "final"     — always wait for complete utterance at voice_end
 #   "sentence"  — LCP stabilizer + .!? boundary (legacy GigaAM mode)
 #   "clause"    — aggressive mid-speech split on conjunctions ("и", "потом", "and", ...)
-stream_split = "committed"
+stream_split = "semantic"
 
 # Shared streaming VAD timings (ms).
 silence_ms = 320
@@ -183,6 +184,17 @@ eou_max_silence_ms = 850
 # Optional context-biasing phrases (e.g. ["Reddit", "Gemini", "Basalt", "Hyprland"]).
 hotwords = []
 context_score = 0.0
+
+[stt.semantic]
+# Optional bilingual RU+EN CPU INT8 ONNX dual-head semantic router (0 VRAM).
+# When weights are absent or disabled, falls back cleanly to "committed" + heuristic routing.
+enabled = true
+model_dir = "stt/models/semantic-router"
+threads = 2
+split_threshold = 0.65
+route_min_conf = 0.55
+min_open_words = 2
+goal_idle_reset_s = 300.0
 
 [stt.gigaam]
 # CPU-only GigaAM-v4 + Silero VAD worker paths ("auto" selects venv Python for current OS).

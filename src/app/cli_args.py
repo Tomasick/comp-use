@@ -108,12 +108,20 @@ def _add_voice_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     parser.add_argument("--audio", type=Path, default=None)
     parser.add_argument("--mic-device", default=cfg.mic_device)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--semantic-model-dir", type=Path, default=cfg.semantic.model_dir)
+    parser.add_argument(
+        "--no-semantic",
+        dest="semantic_enabled",
+        action="store_false",
+        default=cfg.semantic.enabled,
+    )
     for plugin in all_stt_plugins():
         plugin.register_cli_args(parser, cfg.stt_options[plugin.name])
     parser.set_defaults(
         stt_stop_words=cfg.stt_stop_words,
         stt_correction_words=cfg.stt_correction_words,
         stt_base_options=cfg.stt_options,
+        semantic_config=cfg.semantic,
     )
 
 

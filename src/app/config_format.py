@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from adapters.semantic.config import format_semantic_config
 from adapters.stt import get_stt_plugin
 
 
@@ -65,5 +66,6 @@ def format_human_config(cfg: Any, source: Path | str | None) -> str:
         f"stop_words={list(cfg.stt_stop_words) or '<default>'} "
         f"correction_words={list(cfg.stt_correction_words) or '<default>'}",
         backend_line,
+        format_semantic_config(cfg.semantic),
     ]
     return "\n".join(lines)

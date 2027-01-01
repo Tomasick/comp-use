@@ -99,8 +99,9 @@ class DatasetRecorder:
         *,
         meta: dict[str, Any],
         handle: TaskCaptureHandle | None = None,
+        append: bool = False,
     ) -> Path:
-        """Flush task PNG encodes and write `dataset.jsonl` without leaking future frames."""
+        """Flush task PNG encodes and write/append `dataset.jsonl` without leaking future frames."""
         if handle is not None:
             handle.wait()
             frame_map = handle.snapshot_map()
@@ -132,7 +133,12 @@ class DatasetRecorder:
             }
             lines.append(json.dumps(row, ensure_ascii=False))
         out_path = out_dir / "dataset.jsonl"
-        out_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        payload = "\n".join(lines) + ("\n" if lines else "")
+        if append and out_path.exists():
+            with out_path.open("a", encoding="utf-8") as fp:
+                fp.write(payload)
+        else:
+            out_path.write_text(payload, encoding="utf-8")
         return out_path
 
     def close(self) -> None:

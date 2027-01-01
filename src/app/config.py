@@ -8,6 +8,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from adapters.semantic.config import (
+    SemanticRouterConfig,
+    default_semantic_config,
+    parse_semantic_config,
+)
 from adapters.stt import (
     all_stt_plugins,
     available_stt_backends,
@@ -53,7 +58,7 @@ class AppConfig:
     basalt_auto_start: bool = True
     basalt_extra_path: tuple[str, ...] = ()
     effort: str = "low"
-    reasoning_budget: int = 256
+    reasoning_budget: int = 512
     use_grammar: bool = True
     temperature: float = 0.0
     thinking_temperature: float = 0.6
@@ -92,6 +97,9 @@ class AppConfig:
     stt_stop_words: tuple[str, ...] = ()
     stt_correction_words: tuple[str, ...] = ()
     stt_options: dict[str, Any] = field(default_factory=_default_stt_options)
+    semantic: SemanticRouterConfig = field(
+        default_factory=lambda: default_semantic_config(REPO_ROOT)
+    )
 
     @property
     def gigaam(self) -> Any:
@@ -176,7 +184,7 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
     mdl, ses = _section(data, "model"), _section(data, "session")
     return {
         "effort": str(mdl.get("effort", "low")).strip().lower(),
-        "reasoning_budget": int(mdl.get("reasoning_budget", 256)),
+        "reasoning_budget": int(mdl.get("reasoning_budget", 512)),
         "use_grammar": bool(mdl.get("use_grammar", True)),
         "temperature": float(mdl.get("temperature", 0.0)),
         "thinking_temperature": float(mdl.get("thinking_temperature", 0.6)),
@@ -228,6 +236,7 @@ def _parse_hud_and_stt(data: dict[str, Any], base: Path) -> dict[str, Any]:
             stt.get("correction_words"), "[stt].correction_words"
         ),
         "stt_options": stt_opts,
+        "semantic": parse_semantic_config(_section(stt, "semantic"), base),
     }
 
 

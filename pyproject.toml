@@ -9,6 +9,13 @@ dependencies = [
     "sounddevice>=0.5; sys_platform == 'win32'",
 ]
 
+[project.optional-dependencies]
+semantic = [
+    "onnxruntime>=1.20",
+    "tokenizers>=0.20,<1.0",
+    "numpy>=1.26",
+]
+
 [tool.ruff]
 target-version = "py312"
 line-length = 100
@@ -20,6 +27,7 @@ extend-exclude = [
     ".cache",
     "stt/models",
     "stt/.venv",
+    "stt/train",
 ]
 
 [tool.ruff.lint]
@@ -77,6 +85,7 @@ exclude = [
     ".cache",
     "stt/.venv",
     "stt/models",
+    "stt/train",
 ]
 
 [tool.vulture]
@@ -90,4 +99,5 @@ exclude = [
     ".cache",
     "stt/.venv",
     "stt/models",
+    "stt/train",
 ]

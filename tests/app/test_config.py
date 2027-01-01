@@ -263,6 +263,31 @@ class AppConfigTest(unittest.TestCase):
             good_park.write_text('[session]\ncursor_park = "direct"\n', encoding="utf-8")
             self.assertEqual(load_app_config(good_park).cursor_park, "direct")
 
+    def test_semantic_config_parsing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sem_cfg = Path(tmp) / "semantic.toml"
+            sem_cfg.write_text(
+                '[stt]\nstream_split = "semantic"\n'
+                "[stt.semantic]\n"
+                "enabled = true\n"
+                'model_dir = "custom/sem"\n'
+                "threads = 4\n"
+                "split_threshold = 0.72\n"
+                "route_min_conf = 0.61\n"
+                "min_open_words = 3\n"
+                "goal_idle_reset_s = 120.0\n",
+                encoding="utf-8",
+            )
+            loaded = load_app_config(sem_cfg)
+            self.assertEqual(loaded.stt_stream_split, "semantic")
+            self.assertTrue(loaded.semantic.enabled)
+            self.assertEqual(loaded.semantic.model_dir, Path(tmp).resolve() / "custom" / "sem")
+            self.assertEqual(loaded.semantic.threads, 4)
+            self.assertAlmostEqual(loaded.semantic.split_threshold, 0.72)
+            self.assertAlmostEqual(loaded.semantic.route_min_conf, 0.61)
+            self.assertEqual(loaded.semantic.min_open_words, 3)
+            self.assertAlmostEqual(loaded.semantic.goal_idle_reset_s, 120.0)
+
 
 if __name__ == "__main__":
     unittest.main()
