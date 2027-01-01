@@ -56,6 +56,9 @@ credentials.json
 FlashCUA/
 stt/.venv/
 stt/models/
+stt/train/.venv/
+stt/train/data/
+stt/train/checkpoints/
 basalt/*
 !basalt/basalt_config.json
 basalt-main/
