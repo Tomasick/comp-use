@@ -264,14 +264,22 @@ class SttLogger:
                     "infer_ms": event.get("infer_ms"),
                     "raw": event.get("raw"),
                     "e2e": event.get("e2e"),
-                    **({k: event[k] for k in ("lang", "lid_prob", "eou_p") if k in event}),
+                    **(
+                        {
+                            k: event[k]
+                            for k in ("lang", "lid_prob", "eou_p", "open", "tail")
+                            if k in event
+                        }
+                    ),
                 }
             )
             if ev_type == "voice_end":
                 self._last_utterance_start_ns = self._utterance_start_ns
                 self._utterance_start_ns = None
 
-    def log_action(self, kind: str, text: str) -> float | None:
+    def log_action(
+        self, kind: str, text: str, *, meta: dict[str, Any] | None = None
+    ) -> float | None:
         """Record a dispatch/correction/barge-in action and return ms since speech start."""
         recv_ns = _mono_ns()
         with self._lock:
@@ -281,15 +289,16 @@ class SttLogger:
                 else self._last_utterance_start_ns
             )
             since_start_ms = round((recv_ns - ref_ns) / 1e6, 2) if ref_ns is not None else None
-            self._write_locked(
-                {
-                    "type": "action",
-                    "kind": kind,
-                    "text": text,
-                    "recv_ns": recv_ns,
-                    "since_start_ms": since_start_ms,
-                }
-            )
+            payload: dict[str, Any] = {
+                "type": "action",
+                "kind": kind,
+                "text": text,
+                "recv_ns": recv_ns,
+                "since_start_ms": since_start_ms,
+            }
+            if meta:
+                payload.update(meta)
+            self._write_locked(payload)
         return since_start_ms
 
     def close(self) -> None:

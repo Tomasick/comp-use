@@ -6,7 +6,8 @@ import itertools
 
 PUNCT_STRIP = ".,!?;:\"'()[]{}«»—-"
 DEFAULT_STOP_WORDS = ("стоп", "stop", "отмена", "cancel", "хватит", "стой", "abort")
-VALID_STREAM_SPLITS = frozenset({"final", "committed", "sentence", "clause"})
+_STOP_PREPOSITIONS = frozenset({"на", "on", "to"})
+VALID_STREAM_SPLITS = frozenset({"final", "committed", "sentence", "clause", "semantic"})
 CLAUSE_CONJUNCTIONS = frozenset(
     {
         "и",
@@ -117,9 +118,12 @@ class BargeInDetector:
         if len(words) <= self.seen_words:
             return "", False
         end = len(words) if self.max_word_index is None else min(len(words), self.max_word_index)
-        for word in words[self.seen_words : end]:
-            normed = norm_word(word)
+        for idx in range(self.seen_words, end):
+            normed = norm_word(words[idx])
             if normed in self.stop_words:
+                prev_word = norm_word(words[idx - 1]) if idx > 0 else ""
+                if prev_word in _STOP_PREPOSITIONS:
+                    continue
                 self.seen_words = len(words)
                 self._triggered = True
                 return normed, True
