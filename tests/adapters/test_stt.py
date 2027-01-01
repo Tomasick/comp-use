@@ -1,4 +1,4 @@
-"""Unit tests for the Layer 1 CPU STT adapter (`src/adapters/stt.py`)."""
+"""Unit tests for the Layer 1 pluggable STT package (`src/adapters/stt/`)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from adapters.stt import GigaAMWorker, SttConfig
+from adapters.stt import (
+    GigaAMOptions,
+    SttCommonConfig,
+    SubprocessSttWorker,
+    create_stt_worker,
+)
 from adapters.stt_router import STTRouter
 from adapters.stt_stream import (
     ClauseChunker,
@@ -80,43 +85,24 @@ class SttAdapterTest(unittest.TestCase):
         self.assertEqual(ends, [True])
 
     def test_worker_command_builders(self) -> None:
-        cfg = SttConfig(
+        common = SttCommonConfig(source="alsa_input.test")
+        ga = GigaAMOptions(
             python_bin=Path("stt/python"),
             script_path=Path("stt/worker.py"),
             model_dir=Path("stt/model"),
-            source="alsa_input.test",
         )
-        worker = GigaAMWorker(cfg)
+        worker = create_stt_worker("gigaam", common, ga)
+        assert isinstance(worker, SubprocessSttWorker)
+        self.assertEqual(worker.backend_name, "gigaam")
         self.assertIn("--model-dir", worker.build_worker_cmd())
         self.assertEqual(worker.build_audio_cmd()[:2], ["parec", "--format=s16le"])
         self.assertIn("alsa_input.test", worker.build_audio_cmd())
 
-        file_worker = GigaAMWorker(
-            SttConfig(
-                python_bin=Path("stt/python"),
-                script_path=Path("stt/worker.py"),
-                model_dir=Path("stt/model"),
-                audio_path=Path("sample.wav"),
-            )
+        file_worker = create_stt_worker(
+            "gigaam", SttCommonConfig(audio_path=Path("sample.wav")), ga
         )
+        assert isinstance(file_worker, SubprocessSttWorker)
         self.assertEqual(file_worker.build_audio_cmd()[0], "ffmpeg")
-
-    def test_tinyasr_worker_command_and_validation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            fake_bin, fake_dir = root / "tinyasr-worker", root / "tinyasr"
-            fake_bin.write_bytes(b"")
-            fake_dir.mkdir()
-            p, s = Path("u"), Path("u.py")
-            w = GigaAMWorker(SttConfig(p, s, fake_dir, backend="tinyasr", worker_bin=fake_bin))
-            self.assertEqual(
-                w.build_worker_cmd()[:3], [str(fake_bin), "--model-dir", str(fake_dir)]
-            )
-            self.assertIn("ru", w.build_worker_cmd())
-            w._validate_paths()
-            miss = GigaAMWorker(SttConfig(p, s, fake_dir, backend="tinyasr", worker_bin=root / "x"))
-            with self.assertRaises(FileNotFoundError):
-                miss._validate_paths()
 
     def test_streaming_clause_dispatch_and_tail_dedup(self) -> None:
         chunks: list[tuple[str, bool]] = []
@@ -180,12 +166,13 @@ class SttAdapterTest(unittest.TestCase):
         from pathlib import Path
         from typing import Any, cast
 
-        from adapters.stt import GigaAMWorker, SttConfig
-
         r_fd, w_fd = os.pipe()
-        worker = GigaAMWorker(
-            SttConfig(Path("py"), Path("s.py"), Path("m"), startup_timeout_s=0.08)
+        worker = create_stt_worker(
+            "gigaam",
+            SttCommonConfig(startup_timeout_s=0.08),
+            GigaAMOptions(Path("py"), Path("s.py"), Path("m")),
         )
+        assert isinstance(worker, SubprocessSttWorker)
 
         class _FakeProc:
             stdout = os.fdopen(r_fd, "rb", buffering=0)

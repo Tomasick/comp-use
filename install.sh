@@ -64,6 +64,7 @@ if [[ "$SKIP_RUST" -eq 0 ]]; then
     exit 1
   fi
   RUSTFLAGS="-D warnings" cargo build --release --manifest-path "$ROOT/native/wayland-bridge/Cargo.toml"
+  RUSTFLAGS="-D warnings" cargo build --release --manifest-path "$ROOT/native/tinyasr-worker/Cargo.toml"
   if [[ "$SKIP_HUD" -eq 0 ]]; then
     RUSTFLAGS="-D warnings" cargo build --release --manifest-path "$ROOT/native/hud-overlay/Cargo.toml"
   fi
@@ -94,7 +95,10 @@ else
 fi
 
 if [[ "$WITH_STT" -eq 1 && ! -d "$STT_MODEL_DIR" ]]; then
-  echo "[install] Hint: place GigaAM-v4 ONNX weights in stt/models/gigaam-v4-320ms/ for voice mode, or run './start.sh --chat'." >&2
+  echo "[install] Hint: place GigaAM-v4 ONNX weights in stt/models/gigaam-v4-320ms/ for GigaAM STT." >&2
+fi
+if [[ ! -f "$ROOT/stt/models/tinyasr/en-ru-uk.tzf" ]]; then
+  echo "[install] Hint: place en-ru-uk.tzf, silero_vad.onnx, and optional tinylid.bin in stt/models/tinyasr/ for TinyASR." >&2
 fi
 
 if ! grep -qx "input" < <(id -nG 2>/dev/null | tr ' ' '\n'); then

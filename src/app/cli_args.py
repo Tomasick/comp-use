@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from adapters.stt import available_stt_backends
 from app.config import AppConfig, load_app_config
 from core.types import HarnessConfig
 
@@ -84,20 +85,34 @@ def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
 
 
 def _add_voice_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
-    parser.add_argument("--stt-backend", choices=("gigaam", "tinyasr"), default=cfg.stt_backend)
-    parser.add_argument("--stt-bin", type=Path, default=cfg.stt_bin)
-    parser.add_argument("--stt-lang", default=cfg.stt_lang)
-    parser.add_argument("--stt-python", type=Path, default=cfg.stt_python)
-    parser.add_argument("--stt-script", type=Path, default=cfg.stt_script)
-    parser.add_argument("--stt-model-dir", type=Path, default=cfg.stt_model_dir)
+    ta, ga = cfg.tinyasr, cfg.gigaam
+    parser.add_argument("--stt-backend", choices=available_stt_backends(), default=cfg.stt_backend)
+    parser.add_argument("--stt-bin", type=Path, default=ta.worker_bin)
+    parser.add_argument("--stt-tinyasr-model-dir", type=Path, default=ta.model_dir)
+    parser.add_argument("--stt-lang", default=ta.lang)
+    parser.add_argument("--stt-langs", default=",".join(ta.langs))
+    parser.add_argument("--stt-threads", type=int, default=ta.threads)
+    parser.add_argument("--stt-beam", type=int, default=ta.beam)
+    parser.add_argument("--stt-no-eou", dest="stt_eou", action="store_false", default=ta.eou)
+    parser.add_argument("--stt-low-cpu", action="store_true", default=ta.low_cpu)
+    parser.add_argument("--stt-python", type=Path, default=ga.python_bin)
+    parser.add_argument("--stt-script", type=Path, default=ga.script_path)
+    parser.add_argument("--stt-model-dir", type=Path, default=ga.model_dir)
+    parser.add_argument("--future-ms", type=int, default=ga.future_ms)
     parser.add_argument("--silence-ms", type=int, default=cfg.silence_ms)
     parser.add_argument("--vad-threshold", type=float, default=cfg.vad_threshold)
-    parser.add_argument("--future-ms", type=int, default=cfg.future_ms)
     parser.add_argument("--audio", type=Path, default=None)
     parser.add_argument("--mic-device", default=cfg.mic_device)
     parser.add_argument("--dry-run", action="store_true")
     parser.set_defaults(
-        stt_stop_words=cfg.stt_stop_words, stt_correction_words=cfg.stt_correction_words
+        stt_stop_words=cfg.stt_stop_words,
+        stt_correction_words=cfg.stt_correction_words,
+        stt_lid_model=ta.lid_model,
+        stt_lid_window_ms=ta.lid_window_ms,
+        stt_lid_min_prob=ta.lid_min_prob,
+        stt_eou_max_silence_ms=ta.eou_max_silence_ms,
+        stt_hotwords=ta.hotwords,
+        stt_context_score=ta.context_score,
     )
 
 

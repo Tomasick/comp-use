@@ -99,7 +99,7 @@ while [[ $# -gt 0 ]]; do
       EXTRA_ARGS+=("$1" "$2")
       shift 2
       ;;
-    --backend|--language|--machine|--keybinds|--model|--effort|--temperature|--thinking-temperature|--frequency-penalty|--presence-penalty|--repetition-penalty|--penalty-last-n|--reasoning-budget|--double-esc-ms|--timeout|--max-turns|--silence-ms|--vad-threshold|--future-ms|--audio|--mic-device|--runs-dir|--save)
+    --backend|--language|--machine|--keybinds|--model|--effort|--temperature|--thinking-temperature|--frequency-penalty|--presence-penalty|--repetition-penalty|--penalty-last-n|--reasoning-budget|--double-esc-ms|--timeout|--max-turns|--stt-backend|--stt-bin|--stt-tinyasr-model-dir|--stt-lang|--stt-langs|--stt-threads|--stt-beam|--stt-python|--stt-script|--stt-model-dir|--silence-ms|--vad-threshold|--future-ms|--audio|--mic-device|--runs-dir|--save)
       if [[ $# -lt 2 ]]; then
         echo "[start] Missing value for $1" >&2
         exit 2
@@ -112,7 +112,7 @@ while [[ $# -gt 0 ]]; do
       EXTRA_ARGS+=("$1")
       shift
       ;;
-    --grammar|--no-grammar|--mouse-override|--no-mouse-override|--log|--no-log|--trace|--no-trace|--hud-reasoning)
+    --grammar|--no-grammar|--mouse-override|--no-mouse-override|--log|--no-log|--trace|--no-trace|--hud-reasoning|--stt-no-eou|--stt-low-cpu)
       EXTRA_ARGS+=("$1")
       shift
       ;;

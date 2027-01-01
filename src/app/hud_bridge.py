@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 
-from adapters.stt import GigaAMWorker
+from adapters.stt import SttWorker
 from adapters.stt_router import STTRouter
 from app.hud_server import HudServer
 from app.hud_store import HudStateStore
@@ -66,7 +66,7 @@ async def start_hud_bridge(
 
 
 async def _run_dry_run_hud_async(
-    worker: GigaAMWorker, *, port: int, show_reasoning: bool, language: str = "en"
+    worker: SttWorker, *, port: int, show_reasoning: bool, language: str = "en"
 ) -> int:
     loop = asyncio.get_running_loop()
     bridge = await start_hud_bridge(
@@ -82,7 +82,10 @@ async def _run_dry_run_hud_async(
         await loop.run_in_executor(
             None,
             lambda: worker.run(
-                router, on_ready=lambda: print("GigaAM-v4 STT ready (dry-run+HUD).", flush=True)
+                router,
+                on_ready=lambda: print(
+                    f"{worker.backend_name} STT ready (dry-run+HUD).", flush=True
+                ),
             ),
         )
     except KeyboardInterrupt:
@@ -94,9 +97,9 @@ async def _run_dry_run_hud_async(
 
 
 def run_voice_dry_run_with_hud(
-    worker: GigaAMWorker, *, port: int = 8765, show_reasoning: bool = False, language: str = "en"
+    worker: SttWorker, *, port: int = 8765, show_reasoning: bool = False, language: str = "en"
 ) -> int:
-    """Run CPU GigaAM-v4 dry-run alongside the HUD WebSocket server (no GPU required)."""
+    """Run CPU STT dry-run alongside the HUD WebSocket server (no GPU required)."""
     return asyncio.run(
         _run_dry_run_hud_async(worker, port=port, show_reasoning=show_reasoning, language=language)
     )

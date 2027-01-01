@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Protocol
 
-from adapters.stt import GigaAMWorker
+from adapters.stt import SttWorker
 from adapters.stt_router import STTRouter
 from adapters.stt_stream import SttLogger, classify_speech_intent, format_dual_head_text
 from engine.ports import SessionResult
@@ -216,15 +216,18 @@ def build_voice_router(
     return router
 
 
-def run_voice_dry_run(worker: GigaAMWorker) -> None:
-    """Run GigaAM-v4 STT in dry-run mode printing partials, barge-ins, and commands."""
+def run_voice_dry_run(worker: SttWorker) -> None:
+    """Run the configured STT backend in dry-run mode printing partials and commands."""
     router = STTRouter(
         on_partial=lambda e2e, _d: print(f"[partial] {e2e}", flush=True) if e2e else None,
         on_barge=lambda word: print(f"[BARGE-IN] stop word: {word}", flush=True),
         on_utterance=lambda text: print(f"[VOICE COMMAND] {text}", flush=True),
     )
     try:
-        worker.run(router, on_ready=lambda: print("GigaAM-v4 STT ready (dry-run).", flush=True))
+        worker.run(
+            router,
+            on_ready=lambda: print(f"{worker.backend_name} STT ready (dry-run).", flush=True),
+        )
     except KeyboardInterrupt:
         pass
     finally:

@@ -16,7 +16,7 @@ from adapters.audio import (
     WindowsWasapiAudioSource,
     create_audio_source,
 )
-from adapters.stt import GigaAMWorker, SttConfig
+from adapters.stt import GigaAMOptions, SttCommonConfig, SubprocessSttWorker, create_stt_worker
 
 
 class _FakeWasapiSettings:
@@ -98,7 +98,12 @@ class AudioSourcesTest(unittest.TestCase):
 
     def test_wait_ready_works_cross_platform_with_pipe(self) -> None:
         r_fd, w_fd = os.pipe()
-        worker = GigaAMWorker(SttConfig(Path("py"), Path("s.py"), Path("m"), startup_timeout_s=1.0))
+        worker = create_stt_worker(
+            "gigaam",
+            SttCommonConfig(startup_timeout_s=1.0),
+            GigaAMOptions(Path("py"), Path("s.py"), Path("m")),
+        )
+        assert isinstance(worker, SubprocessSttWorker)
 
         class _FakeProc:
             stdin = None

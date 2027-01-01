@@ -125,6 +125,37 @@ class AppConfigTest(unittest.TestCase):
                 self.assertEqual(explicit.basalt_dir, root / "basalt")
                 self.assertFalse(explicit.hud_enabled)
 
+    def test_stt_backend_subsections_deep_merge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "config.toml"
+            local = root / "config.local.toml"
+            base.write_text(
+                '[stt]\nbackend = "tinyasr"\n'
+                '[stt.tinyasr]\nlang = "auto"\nlangs = ["ru", "en"]\n'
+                "beam = 4\nthreads = 4\neou = true\n"
+                '[stt.gigaam]\nmodel_dir = "models/giga-base"\nfuture_ms = 240\n',
+                encoding="utf-8",
+            )
+            local.write_text(
+                '[stt.tinyasr]\nlang = "en"\nhotwords = ["Reddit", "Gemini"]\n',
+                encoding="utf-8",
+            )
+            with (
+                patch("app.config.DEFAULT_CONFIG_PATH", base),
+                patch("app.config.LOCAL_CONFIG_PATH", local),
+            ):
+                cfg = load_app_config()
+                self.assertEqual(cfg.stt_backend, "tinyasr")
+                self.assertEqual(cfg.tinyasr.lang, "en")
+                self.assertEqual(cfg.tinyasr.langs, ("ru", "en"))
+                self.assertEqual(cfg.tinyasr.beam, 4)
+                self.assertEqual(cfg.tinyasr.threads, 4)
+                self.assertTrue(cfg.tinyasr.eou)
+                self.assertEqual(cfg.tinyasr.hotwords, ("Reddit", "Gemini"))
+                self.assertEqual(cfg.gigaam.model_dir, root / "models/giga-base")
+                self.assertEqual(cfg.gigaam.future_ms, 240)
+
     def test_custom_toml_and_relative_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -216,6 +247,10 @@ class AppConfigTest(unittest.TestCase):
             bad_backend.write_text('[platform]\nbackend = "macos"\n', encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_app_config(bad_backend)
+            bad_stt = Path(tmp) / "bad_stt.toml"
+            bad_stt.write_text('[stt]\nbackend = "whisper-nope"\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_app_config(bad_stt)
 
 
 if __name__ == "__main__":

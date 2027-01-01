@@ -1,4 +1,4 @@
-"""CPU-only streaming STT worker manager (GigaAM-v4 320ms ONNX + Silero VAD)."""
+"""Generic subprocess NDJSON runner for pluggable CPU STT backends (Layer 1)."""
 
 from __future__ import annotations
 
@@ -12,36 +12,12 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
-from pathlib import Path
 from typing import IO
 
 from adapters.audio import AudioSource, build_ffmpeg_cmd, build_parec_cmd, create_audio_source
 from adapters.desktop.job_object import ChildProcessJob
+from adapters.stt.base import AudioSourceFactory, SttBackendSpec, SttCommonConfig
 from adapters.stt_router import STTRouter
-
-
-@dataclass(frozen=True, slots=True)
-class SttConfig:
-    """Configuration for the CPU GigaAM-v4 worker subprocess and audio capture."""
-
-    python_bin: Path
-    script_path: Path
-    model_dir: Path
-    future_ms: int = 320
-    vad_threshold: float = 0.5
-    silence_ms: int = 480
-    onset_ms: int = 96
-    preroll_ms: int = 192
-    chunk_ms: int = 96
-    audio_path: Path | None = None
-    source: str | None = None
-    startup_timeout_s: float = 30.0
-    backend: str = "gigaam"
-    worker_bin: Path | None = None
-    lang: str = "ru"
-    threads: int = 4
-    beam: int = 4
 
 
 def _drain_stderr(stream: IO[bytes] | None, ring: deque[str]) -> None:
@@ -73,19 +49,18 @@ def _tail_text(ring: deque[str]) -> str:
     return " | ".join(ring)
 
 
-AudioSourceFactory = Callable[[Path | None, str | None], AudioSource]
-
-
-class GigaAMWorker:
-    """Manages the CPU GigaAM-v4 worker subprocess and cross-platform PCM audio feed."""
+class SubprocessSttWorker:
+    """Manages any CPU NDJSON STT worker subprocess and PCM audio feed."""
 
     def __init__(
         self,
-        config: SttConfig,
+        spec: SttBackendSpec,
+        common: SttCommonConfig,
         *,
         audio_source_factory: AudioSourceFactory | None = None,
     ) -> None:
-        self.config = config
+        self.spec = spec
+        self.common = common
         self._audio_source_factory = audio_source_factory or create_audio_source
         self.worker_proc: subprocess.Popen[bytes] | None = None
         self.audio_source: AudioSource | None = None
@@ -96,41 +71,20 @@ class GigaAMWorker:
         self._worker_stderr: deque[str] = deque(maxlen=64)
         self._job = ChildProcessJob()
 
+    @property
+    def backend_name(self) -> str:
+        """Return the registered backend identifier."""
+        return self.spec.name
+
     def build_worker_cmd(self) -> list[str]:
-        cfg = self.config
-        if cfg.backend == "tinyasr":
-            flags = (
-                ("--model-dir", cfg.model_dir),
-                ("--lang", cfg.lang),
-                ("--threads", cfg.threads),
-                ("--beam", cfg.beam),
-                ("--vad-threshold", cfg.vad_threshold),
-                ("--onset-ms", cfg.onset_ms),
-                ("--silence-ms", cfg.silence_ms),
-                ("--preroll-ms", cfg.preroll_ms),
-                ("--chunk-ms", cfg.chunk_ms),
-            )
-            return [str(cfg.worker_bin), *(str(x) for pair in flags for x in pair)]
-        flags = (
-            ("--model-dir", cfg.model_dir),
-            ("--future-ms", cfg.future_ms),
-            ("--vad-threshold", cfg.vad_threshold),
-            ("--onset-ms", cfg.onset_ms),
-            ("--silence-ms", cfg.silence_ms),
-            ("--preroll-ms", cfg.preroll_ms),
-            ("--chunk-ms", cfg.chunk_ms),
-        )
-        return [
-            str(cfg.python_bin),
-            str(cfg.script_path),
-            *(str(x) for pair in flags for x in pair),
-        ]
+        """Build the subprocess command line delegated to the backend spec."""
+        return self.spec.build_command(self.common)
 
     def build_audio_cmd(self) -> list[str]:
         """Build subprocess audio command (ffmpeg for files, `parec` on Linux)."""
-        if self.config.audio_path is not None:
-            return build_ffmpeg_cmd(self.config.audio_path)
-        return build_parec_cmd(self.config.source)
+        if self.common.audio_path is not None:
+            return build_ffmpeg_cmd(self.common.audio_path)
+        return build_parec_cmd(self.common.source)
 
     def _start_stdout_reader(self) -> None:
         if self._stdout_thread is not None or self.worker_proc is None:
@@ -167,14 +121,14 @@ class GigaAMWorker:
         if proc is None or proc.stdout is None:
             return False
         self._start_stdout_reader()
-        deadline = time.monotonic() + max(0.05, self.config.startup_timeout_s)
+        deadline = time.monotonic() + max(0.05, self.common.startup_timeout_s)
         while not self._stop.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 detail = _tail_text(self._worker_stderr)
                 raise TimeoutError(
-                    f"STT worker did not report ready within {self.config.startup_timeout_s}s."
-                    f" {detail}".strip()
+                    f"STT worker ({self.spec.name}) did not report ready within "
+                    f"{self.common.startup_timeout_s}s. {detail}".strip()
                 )
             try:
                 line = self._stdout_queue.get(timeout=min(0.1, remaining))
@@ -182,7 +136,9 @@ class GigaAMWorker:
                 continue
             if line is None:
                 detail = _tail_text(self._worker_stderr)
-                raise RuntimeError(f"STT worker exited before ready. {detail}".strip())
+                raise RuntimeError(
+                    f"STT worker ({self.spec.name}) exited before ready. {detail}".strip()
+                )
             with contextlib.suppress(json.JSONDecodeError):
                 ev = json.loads(line.decode("utf-8", "replace"))
                 if ev.get("type") == "ready":
@@ -197,29 +153,18 @@ class GigaAMWorker:
             print(f"[stt] {err}", file=sys.stderr)
             raise RuntimeError(err)
 
-    def _validate_paths(self) -> None:
-        cfg = self.config
-        if cfg.backend == "tinyasr":
-            if cfg.worker_bin is None or not cfg.worker_bin.exists():
-                raise FileNotFoundError(f"TinyASR worker binary not found: {cfg.worker_bin}")
-            if not cfg.model_dir.exists():
-                raise FileNotFoundError(f"STT model dir not found: {cfg.model_dir}")
-            return
-        for label, path in (
-            ("STT python", cfg.python_bin),
-            ("STT script", cfg.script_path),
-            ("STT model dir", cfg.model_dir),
-        ):
-            if not path.exists():
-                raise FileNotFoundError(f"{label} not found: {path}")
-
     def run(self, router: STTRouter, on_ready: Callable[[], None] | None = None) -> None:
         """Start worker + audio source and block reading NDJSON events until EOF or `stop()`."""
         self._stop.clear()
-        self._validate_paths()
+        self.spec.validate_paths()
         self._worker_stderr.clear()
         self._stdout_thread = None
-        env = {**os.environ, "PYTHONUTF8": "1", "CUDA_VISIBLE_DEVICES": ""}
+        env = {
+            **os.environ,
+            "PYTHONUTF8": "1",
+            "CUDA_VISIBLE_DEVICES": "",
+            **self.spec.extra_env(),
+        }
         self.worker_proc = subprocess.Popen(
             self.build_worker_cmd(),
             stdin=subprocess.PIPE,
@@ -237,7 +182,7 @@ class GigaAMWorker:
             if on_ready is not None:
                 on_ready()
             self.audio_source = self._audio_source_factory(
-                self.config.audio_path, self.config.source
+                self.common.audio_path, self.common.source
             )
             self.audio_source.start()
             self._pump_thread = threading.Thread(target=self._pump_audio, daemon=True)
@@ -262,6 +207,7 @@ class GigaAMWorker:
                     router.handle(ev)
 
     def stop(self) -> None:
+        """Stop audio capture and terminate the worker subprocess."""
         self._stop.set()
         with contextlib.suppress(queue.Full):
             self._stdout_queue.put_nowait(None)

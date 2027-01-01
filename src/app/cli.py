@@ -14,7 +14,13 @@ from adapters.basalt import BasaltClient
 from adapters.basalt_log import BasaltEngineLogTailer
 from adapters.desktop import create_desktop_backend
 from adapters.perfetto import export_perfetto
-from adapters.stt import GigaAMWorker, SttConfig
+from adapters.stt import (
+    GigaAMOptions,
+    SttCommonConfig,
+    SttWorker,
+    TinyASROptions,
+    create_stt_worker,
+)
 from adapters.stt_stream import SttLogger
 from app.cli_args import build_harness_config, build_parser, parse_cli_args
 from app.dataset import DatasetRecorder, TaskCaptureHandle
@@ -209,22 +215,39 @@ async def _exec_chat(
             )
 
 
-def _make_worker(args: argparse.Namespace) -> GigaAMWorker:
-    return GigaAMWorker(
-        SttConfig(
+def _make_worker(args: argparse.Namespace) -> SttWorker:
+    common = SttCommonConfig(
+        vad_threshold=args.vad_threshold,
+        silence_ms=args.silence_ms,
+        audio_path=args.audio,
+        source=args.mic_device,
+    )
+    if args.stt_backend == "tinyasr":
+        langs = tuple(s.strip().lower() for s in str(args.stt_langs).split(",") if s.strip())
+        options: TinyASROptions | GigaAMOptions = TinyASROptions(
+            worker_bin=args.stt_bin,
+            model_dir=args.stt_tinyasr_model_dir,
+            lang=args.stt_lang,
+            langs=langs or ("ru", "en"),
+            lid_model=args.stt_lid_model,
+            lid_window_ms=args.stt_lid_window_ms,
+            lid_min_prob=args.stt_lid_min_prob,
+            threads=args.stt_threads,
+            beam=args.stt_beam,
+            low_cpu=args.stt_low_cpu,
+            eou=args.stt_eou,
+            eou_max_silence_ms=args.stt_eou_max_silence_ms,
+            hotwords=args.stt_hotwords,
+            context_score=args.stt_context_score,
+        )
+    else:
+        options = GigaAMOptions(
             python_bin=args.stt_python,
             script_path=args.stt_script,
             model_dir=args.stt_model_dir,
             future_ms=args.future_ms,
-            vad_threshold=args.vad_threshold,
-            silence_ms=args.silence_ms,
-            audio_path=args.audio,
-            source=args.mic_device,
-            backend=args.stt_backend,
-            worker_bin=args.stt_bin,
-            lang=args.stt_lang,
         )
-    )
+    return create_stt_worker(args.stt_backend, common, options)
 
 
 def _print_partial(e2e: str, _delta: str) -> None:

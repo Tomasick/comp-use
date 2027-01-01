@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import sys
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from adapters.stt import GigaAMOptions, TinyASROptions, available_stt_backends
+from app.config_format import format_human_config, format_shell_config
+from app.config_stt import (
+    default_stt_python,
+    default_tinyasr_bin,
+    parse_gigaam,
+    parse_tinyasr,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config.toml"
@@ -18,21 +26,21 @@ VALID_LANGUAGES = frozenset({"en", "ru"})
 VALID_BACKENDS = frozenset({"auto", "hyprland", "windows"})
 VALID_CURSOR_PARKS = frozenset({"task", "action"})
 VALID_WIN_CLICK_MODES = frozenset({"mouse", "pen"})
-VALID_STT_BACKENDS = frozenset({"gigaam", "tinyasr"})
 
 
-def default_tinyasr_bin(base: Path, *, platform: str | None = None) -> Path:
-    """Return the default native TinyASR worker binary path for the target OS."""
-    plat = platform if platform is not None else sys.platform
-    exe = "tinyasr-worker.exe" if plat == "win32" else "tinyasr-worker"
-    return base / "native" / "target" / "release" / exe
+def _default_gigaam() -> GigaAMOptions:
+    return GigaAMOptions(
+        python_bin=default_stt_python(REPO_ROOT),
+        script_path=REPO_ROOT / "stt" / "worker.py",
+        model_dir=REPO_ROOT / "stt" / "models" / "gigaam-v4-320ms",
+    )
 
 
-def default_stt_python(base: Path, *, platform: str | None = None) -> Path:
-    """Return the default CPU STT venv Python path for the target OS."""
-    plat = platform if platform is not None else sys.platform
-    rel = "stt/.venv/Scripts/python.exe" if plat == "win32" else "stt/.venv/bin/python"
-    return base / rel
+def _default_tinyasr() -> TinyASROptions:
+    return TinyASROptions(
+        worker_bin=default_tinyasr_bin(REPO_ROOT),
+        model_dir=REPO_ROOT / "stt" / "models" / "tinyasr",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,18 +88,38 @@ class AppConfig:
     hud_auto_launch: bool = True
     hud_port: int = 8765
     hud_show_reasoning: bool = False
-    stt_python: Path = REPO_ROOT / "stt" / ".venv" / "bin" / "python"
-    stt_script: Path = REPO_ROOT / "stt" / "worker.py"
-    stt_model_dir: Path = REPO_ROOT / "stt" / "models" / "gigaam-v4-320ms"
-    stt_backend: str = "gigaam"
-    stt_bin: Path = REPO_ROOT / "native" / "target" / "release" / "tinyasr-worker"
-    stt_lang: str = "ru"
+    stt_backend: str = "tinyasr"
     silence_ms: int = 480
     vad_threshold: float = 0.5
-    future_ms: int = 320
     mic_device: str | None = None
     stt_stop_words: tuple[str, ...] = ()
     stt_correction_words: tuple[str, ...] = ()
+    gigaam: GigaAMOptions = field(default_factory=_default_gigaam)
+    tinyasr: TinyASROptions = field(default_factory=_default_tinyasr)
+
+    @property
+    def stt_python(self) -> Path:
+        return self.gigaam.python_bin
+
+    @property
+    def stt_script(self) -> Path:
+        return self.gigaam.script_path
+
+    @property
+    def stt_model_dir(self) -> Path:
+        return self.gigaam.model_dir
+
+    @property
+    def future_ms(self) -> int:
+        return self.gigaam.future_ms
+
+    @property
+    def stt_bin(self) -> Path:
+        return self.tinyasr.worker_bin
+
+    @property
+    def stt_lang(self) -> str:
+        return self.tinyasr.lang
 
 
 def _resolve_path(raw: str, base: Path) -> Path:
@@ -104,11 +132,11 @@ def _opt_str(val: Any) -> str | None:
     return text or None
 
 
-def _parse_str_tuple(val: Any, field: str) -> tuple[str, ...]:
+def _parse_str_tuple(val: Any, field_name: str) -> tuple[str, ...]:
     if val is None:
         return ()
     if not isinstance(val, list):
-        raise ValueError(f"config option {field} must be a list of strings")
+        raise ValueError(f"config option {field_name} must be a list of strings")
     return tuple(s for item in val if (s := str(item).strip()))
 
 
@@ -127,11 +155,11 @@ def _validate(cfg: AppConfig) -> AppConfig:
         ("[platform].backend", cfg.backend, VALID_BACKENDS),
         ("[session].cursor_park", cfg.cursor_park, VALID_CURSOR_PARKS),
         ("[session].windows_click_mode", cfg.windows_click_mode, VALID_WIN_CLICK_MODES),
-        ("[stt].backend", cfg.stt_backend, VALID_STT_BACKENDS),
+        ("[stt].backend", cfg.stt_backend, frozenset(available_stt_backends())),
     )
-    for field, val, allowed in checks:
+    for field_name, val, allowed in checks:
         if val not in allowed:
-            raise ValueError(f"invalid {field}={val!r}; expected one of {sorted(allowed)}")
+            raise ValueError(f"invalid {field_name}={val!r}; expected one of {sorted(allowed)}")
     return cfg
 
 
@@ -187,39 +215,22 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
 
 def _parse_hud_and_stt(data: dict[str, Any], base: Path) -> dict[str, Any]:
     hud, stt = _section(data, "hud"), _section(data, "stt")
-    raw_stt_py = str(stt.get("python", "auto")).strip()
-    stt_py = (
-        default_stt_python(base)
-        if not raw_stt_py or raw_stt_py.lower() == "auto"
-        else _resolve_path(raw_stt_py, base)
-    )
-    raw_stt_bin = str(stt.get("bin", "auto")).strip()
-    stt_bin = (
-        default_tinyasr_bin(base)
-        if not raw_stt_bin or raw_stt_bin.lower() == "auto"
-        else _resolve_path(raw_stt_bin, base)
-    )
+    backend = str(stt.get("backend", "tinyasr")).strip().lower()
     return {
         "hud_enabled": bool(hud.get("enabled", False)),
         "hud_auto_launch": bool(hud.get("auto_launch", True)),
         "hud_port": int(hud.get("port", 8765)),
         "hud_show_reasoning": bool(hud.get("show_reasoning", False)),
-        "stt_python": stt_py,
-        "stt_script": _resolve_path(str(stt.get("script", "stt/worker.py")), base),
-        "stt_model_dir": _resolve_path(
-            str(stt.get("model_dir", "stt/models/gigaam-v4-320ms")), base
-        ),
-        "stt_backend": str(stt.get("backend", "gigaam")).strip().lower(),
-        "stt_bin": stt_bin,
-        "stt_lang": str(stt.get("lang", "ru")).strip().lower() or "ru",
+        "stt_backend": backend,
         "silence_ms": int(stt.get("silence_ms", 480)),
         "vad_threshold": float(stt.get("vad_threshold", 0.5)),
-        "future_ms": int(stt.get("future_ms", 320)),
         "mic_device": _opt_str(stt.get("mic_device")),
         "stt_stop_words": _parse_str_tuple(stt.get("stop_words"), "[stt].stop_words"),
         "stt_correction_words": _parse_str_tuple(
             stt.get("correction_words"), "[stt].correction_words"
         ),
+        "gigaam": parse_gigaam(stt, base),
+        "tinyasr": parse_tinyasr(stt, backend, base),
     }
 
 
@@ -267,60 +278,6 @@ def load_app_config(path: Path | None = None, *, local_path: Path | None = None)
     return _build_from_dict(data, DEFAULT_CONFIG_PATH.parent) if data else AppConfig()
 
 
-def format_shell_config(cfg: AppConfig) -> str:
-    """Format shell-safe `KEY=VALUE` lines for `start.sh` without using `eval`."""
-    rows = (
-        ("mode", cfg.mode),
-        ("backend", cfg.backend),
-        ("monitor", cfg.monitor or ""),
-        ("basalt_dir", str(cfg.basalt_dir)),
-        ("basalt_config", str(cfg.basalt_config)),
-        ("basalt_url", cfg.basalt_url),
-        ("basalt_auto_start", "1" if cfg.basalt_auto_start else "0"),
-        ("hud_enabled", "1" if cfg.hud_enabled else "0"),
-        ("hud_auto_launch", "1" if cfg.hud_auto_launch else "0"),
-        ("hud_port", str(cfg.hud_port)),
-    )
-    return "\n".join(f"{k}={v}" for k, v in rows)
-
-
-def format_human_config(cfg: AppConfig, source: Path | str | None) -> str:
-    """Format a readable summary of the effective configuration."""
-    src_label = str(source) if source is not None else "(built-in defaults)"
-    lines = [
-        f"comp-use config ({src_label}):",
-        f"  [app]     mode={cfg.mode} language={cfg.language} backend={cfg.backend} "
-        f"monitor={cfg.monitor or '<focused>'} "
-        f"runs_dir={cfg.runs_dir} save_logs={cfg.save_logs} show_trace={cfg.show_trace}",
-        f"  [desktop] machine={cfg.desktop_machine or '<default>'} "
-        f"keybinds={cfg.desktop_keybinds or '<none>'}",
-        f"  [basalt]  dir={cfg.basalt_dir} config={cfg.basalt_config} "
-        f"url={cfg.basalt_url} model={cfg.basalt_model} auto_start={cfg.basalt_auto_start}",
-        f"  [model]   effort={cfg.effort} budget={cfg.reasoning_budget} "
-        f"grammar={cfg.use_grammar} temp={cfg.temperature} think_temp={cfg.thinking_temperature} "
-        f"freq_p={cfg.frequency_penalty} pres_p={cfg.presence_penalty} "
-        f"rep_p={cfg.repetition_penalty} last_n={cfg.penalty_last_n}",
-        f"  [session] timeout_s={cfg.timeout_s} max_turns={cfg.max_turns} "
-        f"double_esc_ms={cfg.double_esc_ms} mouse_override={cfg.mouse_override} "
-        f"idle_compaction={cfg.idle_compaction} "
-        f"idle_debounce_s={cfg.idle_debounce_s} "
-        f"task_tail_warmup_s={cfg.task_tail_warmup_s} "
-        f"rebake_idle_s={cfg.rebake_idle_s} "
-        f"thumb={cfg.thumb_w}x{cfg.thumb_h} "
-        f"voice_prime={cfg.voice_prime} "
-        f"cursor_park={cfg.cursor_park} "
-        f"windows_click_mode={cfg.windows_click_mode}",
-        f"  [hud]     enabled={cfg.hud_enabled} auto_launch={cfg.hud_auto_launch} "
-        f"port={cfg.hud_port} show_reasoning={cfg.hud_show_reasoning}",
-        f"  [stt]     python={cfg.stt_python} script={cfg.stt_script} "
-        f"model_dir={cfg.stt_model_dir} silence_ms={cfg.silence_ms} "
-        f"vad={cfg.vad_threshold} future_ms={cfg.future_ms} mic={cfg.mic_device or '<default>'} "
-        f"stop_words={list(cfg.stt_stop_words) or '<default>'} "
-        f"correction_words={list(cfg.stt_correction_words) or '<default>'}",
-    ]
-    return "\n".join(lines)
-
-
 def main(argv: list[str] | None = None) -> int:
     """CLI inspector invoked by `start.sh`."""
     parser = argparse.ArgumentParser(description="Inspect comp-use config.toml")
@@ -332,6 +289,24 @@ def main(argv: list[str] | None = None) -> int:
     print(format_shell_config(cfg) if args.shell else format_human_config(cfg, source))
     return 0
 
+
+__all__ = [
+    "DEFAULT_CONFIG_PATH",
+    "LOCAL_CONFIG_PATH",
+    "REPO_ROOT",
+    "VALID_BACKENDS",
+    "VALID_EFFORTS",
+    "VALID_LANGUAGES",
+    "VALID_MODES",
+    "AppConfig",
+    "default_stt_python",
+    "default_tinyasr_bin",
+    "describe_config_source",
+    "format_human_config",
+    "format_shell_config",
+    "load_app_config",
+    "main",
+]
 
 if __name__ == "__main__":
     raise SystemExit(main())

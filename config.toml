@@ -128,23 +128,14 @@ port = 8765
 show_reasoning = false
 
 [stt]
-# STT backend: "gigaam" (CPU GigaAM-v4 ONNX) | "tinyasr" (native Rust TinyASR).
-backend = "gigaam"
-lang = "ru"
+# Active pluggable STT backend: "tinyasr" (native Rust + tinylid + EOU) | "gigaam" (CPU ONNX).
+backend = "tinyasr"
 
-# CPU-only GigaAM-v4 + Silero VAD worker paths ("auto" selects venv Python for current OS).
-python = "auto"
-script = "stt/worker.py"
-model_dir = "stt/models/gigaam-v4-320ms"
-
-# Trailing silence duration (ms) to finalize an utterance.
+# Trailing silence duration (ms) for fixed cutoff (or fallback when EOU is disabled).
 silence_ms = 480
 
 # Silero VAD speech probability threshold (0.0 .. 1.0).
 vad_threshold = 0.5
-
-# GigaAM streaming future context window in milliseconds.
-future_ms = 320
 
 # PulseAudio/PipeWire microphone source name. Empty string = system default input.
 mic_device = ""
@@ -153,3 +144,38 @@ mic_device = ""
 # Empty arrays = built-in bilingual EN+RU defaults.
 stop_words = []
 correction_words = []
+
+[stt.tinyasr]
+# Native Rust TinyASR worker binary ("auto" uses native/target/release/tinyasr-worker).
+bin = "auto"
+
+# Directory containing en-ru-uk.tzf, silero_vad.onnx, and optional tinylid.bin.
+model_dir = "stt/models/tinyasr"
+
+# "auto" selects between `langs` using tinylid; or pin a single code like "ru" or "en".
+lang = "auto"
+langs = ["ru", "en"]
+lid_window_ms = 640
+lid_min_prob = 0.55
+
+# Inference tuning.
+threads = 4
+beam = 4
+low_cpu = false
+
+# Neural end-of-turn detection (uses eou_head inside .tzf).
+eou = true
+eou_max_silence_ms = 1500
+
+# Optional context-biasing phrases (e.g. ["Reddit", "Gemini", "Basalt", "Hyprland"]).
+hotwords = []
+context_score = 0.0
+
+[stt.gigaam]
+# CPU-only GigaAM-v4 + Silero VAD worker paths ("auto" selects venv Python for current OS).
+python = "auto"
+script = "stt/worker.py"
+model_dir = "stt/models/gigaam-v4-320ms"
+
+# GigaAM streaming future context window in milliseconds.
+future_ms = 320
