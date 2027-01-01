@@ -65,7 +65,7 @@ extra_path = []
 effort = "off"
 
 # Maximum reasoning token budget per turn when effort != "off" (0 disables the cap).
-reasoning_budget = 512
+reasoning_budget = 256
 
 # Enforce UTF-8 GBNF grammar for RIL action output (recommended for reliability).
 use_grammar = true
@@ -74,7 +74,7 @@ use_grammar = true
 temperature = 0.2
 
 # Thinking/reasoning phase temperature (used when effort != "off").
-thinking_temperature = 0.6
+thinking_temperature = 0.3
 
 # Repetition/penalty controls forwarded to Basalt.
 frequency_penalty = 0.0
@@ -169,7 +169,7 @@ model_dir = "stt/models/tinyasr"
 # "auto" selects between `langs` using tinylid; or pin a single code like "ru" or "en".
 lang = "auto"
 langs = ["ru", "en"]
-lid_window_ms = 480
+lid_window_ms = 380
 lid_min_prob = 0.55
 
 # Inference tuning.
