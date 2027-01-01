@@ -226,6 +226,7 @@ if [[ "$DRY_RUN" -eq 0 && "$MODE" != "look" ]] && ! basalt_ready; then
     exit 1
   fi
   echo "[start] Starting Basalt..."
+  mkdir -p "$CFG_BASALT_DIR/../.cache"
   (cd "$CFG_BASALT_DIR" && exec ./run_basalt.sh serve --config "$CFG_BASALT_CONFIG") > "$ROOT/basalt.log" 2>&1 &
   STARTED_BASALT=$!
   for _ in $(seq 1 60); do

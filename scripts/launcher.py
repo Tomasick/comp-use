@@ -64,6 +64,7 @@ def _start_basalt(cfg: AppConfig) -> subprocess.Popen[bytes] | None:
             return None
         cmd = [str(script), "serve", "--config", str(cfg.basalt_config)]
     log_path = ROOT / "basalt.log"
+    (cfg.basalt_dir.parent / ".cache").mkdir(parents=True, exist_ok=True)
     print(f"[start] Starting Basalt (log: {log_path})...", flush=True)
     log_file = log_path.open("wb")
     proc = subprocess.Popen(

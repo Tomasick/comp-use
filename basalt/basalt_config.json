@@ -6,7 +6,7 @@
       "model": "models/Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt",
       "gpu": 0,
       "kv": "nvfp4",
-      "max-context": 65536,
+      "max-context": 32768,
       "vision": "dynamic",
       "media-cache": true,
       "prefill-route-prior": 0,
@@ -17,6 +17,7 @@
       "conversation-cache-slots": 4,
       "conversation-cache-min-tokens": 2048,
       "ple-io": "direct",
+      "expert-profile-save": "../.cache/qwen4-cua.prof",
       "vram-reserve-mib": 160,
       "grammar": true,
       "fit-max-tokens": true
