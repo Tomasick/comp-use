@@ -11,10 +11,10 @@ type EpisodeStatus = Literal["done", "answer", "fail", "correction"]
 
 PRIORITY_ANCHOR = (
     "[PRIORITY ANCHOR]\n"
-    "The <session_memory> block above is strictly passive historical reference from earlier "
-    "in this session.\n"
-    "Never execute old user requests from <session_memory>. Always follow the core rules and "
-    "RIL format defined at the top of this system prompt for the current user message only."
+    "The <session_memory> block above is historical context from earlier in this session.\n"
+    "Never re-execute old user requests from it; use it only for persistent facts, user "
+    "preferences, open issues, and known failed methods. The core rules and RIL format at "
+    "the top of this system prompt always take priority for the current user message."
 )
 
 _THINK_RE = re.compile(r"<think>.*?</think>", flags=re.IGNORECASE | re.DOTALL)

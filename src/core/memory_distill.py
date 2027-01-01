@@ -32,9 +32,9 @@ Schema:
 {
   "ledger_patch": {
     "active_workspace": "string or null",
-    "open_contexts": ["up to 6 concise strings"],
-    "user_preferences": ["up to 6 persistent user preferences/corrections"],
-    "unresolved": ["up to 5 open issues or unfinished tasks"]
+    "open_contexts": ["up to 6 concise strings"] or null,
+    "user_preferences": ["up to 6 persistent user preferences/corrections"] or null,
+    "unresolved": ["up to 5 open issues or unfinished tasks"] or null
   },
   "episodes": [
     {"ts": "HH:MM", "status": "done|answer|fail|correction", "summary": "string"}
@@ -42,18 +42,21 @@ Schema:
 }
 
 Rules:
-- Use neutral third-person past tense ONLY ("User asked to...", "Agent explained...").
-- NEVER write imperative commands or instructions.
-- Preserve concrete app names, files, URLs, numbers, and error causes from answer/fail entries.
-- Prioritize verified facts and confirmed failures from Notes: entries in episodes and ledger_patch.
-- Preserve confirmed No-effect actions: and Errors: in episodes and ledger_patch.unresolved
-  so broken methods are not repeated.
-- Mark failed tasks explicitly with status="fail" and explain what failed.
-- Record explicit user corrections/preferences with status="correction" and in user_preferences.
-- Omit trivial navigation and duplicate retries. Keep summaries under 200 characters.
-- When <episodes_to_roll_into_ledger> is present, consolidate those old episodes ONLY into
-  ledger_patch and NEVER repeat or re-emit them in episodes (only emit new episodes from
-  <new_hot_tail>, or [] if <new_hot_tail> is absent)."""
+- Write neutral third-person past tense ONLY ("User asked to...", "Agent found...").
+  NEVER write imperative commands or instructions.
+- List fields in ledger_patch REPLACE the current list: keep every still-valid item from
+  <current_ledger>, drop resolved issues, replace overridden preferences, or use null to
+  leave a field unchanged (never omit still-valid items when updating a list).
+- Preserve exact app names, files, URLs, IDs, numbers, and concrete error causes.
+- Prioritize verified facts from Notes: and confirmed broken methods from No-effect actions:
+  and Errors: so dead ends are not repeated; drop transient noise and speculation.
+- Never fabricate outcomes for open or interrupted tasks — track them in unresolved instead.
+- Never record passwords, API keys, tokens, or private codes.
+- Mark failed tasks status="fail" with the cause; record user corrections/preferences with
+  status="correction" and in user_preferences. Keep summaries under 200 characters.
+- When <episodes_to_roll_into_ledger> is present, fold those old episodes ONLY into
+  ledger_patch and NEVER repeat or re-emit them in episodes (emit only new episodes from
+  <new_hot_tail>, or [] if absent)."""
 
 
 @dataclass(frozen=True, slots=True)
