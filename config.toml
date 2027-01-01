@@ -221,8 +221,8 @@ enabled = false
 # or "openai_http" (OpenAI-compatible POST /v1/audio/speech streaming PCM, e.g. tts-server / audio.cpp).
 backend = "omnivoice"
 
-# Local OmniVoice shared library and Q4_K_M GGUF weights (relative to config.toml or absolute).
-lib_path = "tts/omnivoice.cpp/build/libomnivoice.so"
+# Local OmniVoice shared library ("auto" picks libomnivoice.so / omnivoice.dll) and Q4_K_M GGUFs.
+lib_path = "auto"
 model_path = "tts/models/omnivoice/omnivoice-base-Q4_K_M.gguf"
 codec_path = "tts/models/omnivoice/omnivoice-tokenizer-Q4_K_M.gguf"
 

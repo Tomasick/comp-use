@@ -81,7 +81,9 @@ def default_tts_config(base: Path) -> TtsConfig:
 
 def parse_tts_config(table: dict[str, Any], base: Path) -> TtsConfig:
     """Parse the `[tts]` TOML table relative to `base`."""
-    raw_lib = str(table.get("lib_path", str(DEFAULT_LIB_REL))).strip() or str(DEFAULT_LIB_REL)
+    raw_lib = str(table.get("lib_path", "auto")).strip()
+    if not raw_lib or raw_lib.lower() == "auto":
+        raw_lib = str(DEFAULT_LIB_REL)
     raw_model = str(table.get("model_path", str(DEFAULT_MODEL_REL))).strip() or str(
         DEFAULT_MODEL_REL
     )

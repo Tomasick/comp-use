@@ -21,6 +21,7 @@ from adapters.tts.ov_ffi import (
     write_ovref_cache,
 )
 from app.cli_args import build_harness_config, parse_cli_args, resolve_tts_config
+from app.config import load_app_config
 from core.prompt import build_system_prompt
 from core.types import LetterboxSpec
 
@@ -42,10 +43,22 @@ class TtsConfigTests(unittest.TestCase):
             self.assertTrue(cfg.enabled)
             self.assertEqual(cfg.num_step, 16)
             self.assertEqual(cfg.ref_audio, (root / "voices" / "sample.wav").resolve())
+            self.assertEqual(
+                parse_tts_config({"lib_path": "auto"}, root).lib_path,
+                default_tts_config(root).lib_path,
+            )
             with self.assertRaises(ValueError):
                 validate_tts_config(parse_tts_config({"num_step": 2}, root))
             with self.assertRaises(ValueError):
                 parse_tts_config({"backend": "invalid"}, root)
+
+    def test_public_default_disabled_and_no_tts_flag(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        pub = load_app_config(repo_root / "config.toml")
+        self.assertFalse(pub.tts.enabled)
+        args_off = parse_cli_args(["chat", "--no-tts"])
+        self.assertFalse(resolve_tts_config(args_off).enabled)
+        self.assertFalse(build_harness_config(args_off).tts_spoken_style)
 
     def test_cli_overrides_and_prompt_hint(self) -> None:
         args = parse_cli_args(
@@ -58,7 +71,7 @@ class TtsConfigTests(unittest.TestCase):
         hcfg = build_harness_config(args)
         self.assertTrue(hcfg.tts_spoken_style)
 
-        box = LetterboxSpec(1344, 768, 1344, 768, 0, 0, 1.0)
+        box = LetterboxSpec(1536, 864, 1536, 864, 0, 0, 1.0)
         base_prompt = build_system_prompt(box, tts_spoken_style=False)
         tts_prompt = build_system_prompt(box, tts_spoken_style=True)
         self.assertNotIn("Spoken reply style", base_prompt)
