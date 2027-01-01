@@ -31,18 +31,18 @@ impl Default for Args {
             lang: "auto".to_string(),
             langs: vec!["ru".to_string(), "en".to_string()],
             lid_model: None,
-            lid_window_ms: 640,
+            lid_window_ms: 480,
             lid_min_prob: 0.55,
             threads: 4,
             beam: 4,
             low_cpu: false,
             eou: true,
-            eou_max_silence_ms: 1500,
+            eou_max_silence_ms: 850,
             vad_threshold: 0.5,
-            onset_ms: 96,
-            silence_ms: 480,
+            onset_ms: 64,
+            silence_ms: 320,
             preroll_ms: 192,
-            chunk_ms: 96,
+            chunk_ms: 64,
             hotwords: Vec::new(),
             context_score: 0.0,
         }
@@ -154,8 +154,11 @@ mod tests {
         assert_eq!(d.langs, vec!["ru", "en"]);
         assert!(d.eou);
         assert!(!d.low_cpu);
-        assert_eq!(d.lid_window_ms, 640);
-        assert_eq!(d.eou_max_silence_ms, 1500);
+        assert_eq!(d.lid_window_ms, 480);
+        assert_eq!(d.eou_max_silence_ms, 850);
+        assert_eq!(d.onset_ms, 64);
+        assert_eq!(d.silence_ms, 320);
+        assert_eq!(d.chunk_ms, 64);
     }
 
     #[test]

@@ -23,6 +23,8 @@ class CapturedFrame:
     thumb_path: str | None = None
     thumb_tokens: int = 144
     roi_changed: bool | None = None
+    changed_pct: float | None = None
+    window_sig: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

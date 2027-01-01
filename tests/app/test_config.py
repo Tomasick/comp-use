@@ -251,6 +251,10 @@ class AppConfigTest(unittest.TestCase):
             bad_stt.write_text('[stt]\nbackend = "whisper-nope"\n', encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_app_config(bad_stt)
+            bad_split = Path(tmp) / "bad_split.toml"
+            bad_split.write_text('[stt]\nstream_split = "chaos"\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_app_config(bad_split)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Voice goal controller connecting CPU GigaAM-v4 STT to a persistent `AgentSession`."""
+"""Voice goal controller connecting pluggable CPU STT to a persistent `AgentSession`."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -164,15 +165,24 @@ class VoiceController:
             await self._active
 
 
+@dataclass(frozen=True, slots=True)
+class VoiceRouterOptions:
+    """Routing options passed from CLI/config into `build_voice_router`."""
+
+    stop_words: tuple[str, ...] = ()
+    correction_words: tuple[str, ...] = ()
+    stream_split: str = "committed"
+
+
 def build_voice_router(
     controller: VoiceController,
     stt_log: SttLogger | None,
     on_partial: Callable[[str, str], None] | None = None,
     on_voice_active: Callable[[bool], None] | None = None,
-    stop_words: tuple[str, ...] = (),
-    correction_words: tuple[str, ...] = (),
+    options: VoiceRouterOptions | None = None,
 ) -> STTRouter:
     """Wire streaming clause dispatch, soft corrections, barge-in, and STT logging."""
+    opts = options or VoiceRouterOptions()
 
     def _on_barge(word: str) -> None:
         if stt_log is not None:
@@ -181,8 +191,7 @@ def build_voice_router(
 
     def _on_correction(word: str) -> None:
         ms = stt_log.log_action("correction", word) if stt_log is not None else None
-        tag = f" +{ms:.0f}ms" if ms is not None else ""
-        print(f"\n[voice{tag} correction] {word}", flush=True)
+        print(f"\n[voice{f' +{ms:.0f}ms' if ms is not None else ''} correction] {word}", flush=True)
         controller.on_correction(word)
 
     def _on_stream_parts(e2e: str, raw: str, is_final: bool) -> None:
@@ -195,21 +204,21 @@ def build_voice_router(
         )
         ms = stt_log.log_action(kind, chunk) if stt_log is not None else None
         tag = f" +{ms:.0f}ms" if ms is not None else ""
-        label_map = {
-            "confirm": " confirm",
-            "correction_pause": " pause",
-            "reset": " reset",
-        }
-        mode = label_map.get(intent, "" if is_final else " stream")
-        print(f"\n[voice{tag}{mode}] {chunk}", flush=True)
+        label = {"confirm": " confirm", "correction_pause": " pause", "reset": " reset"}.get(
+            intent, "" if is_final else " stream"
+        )
+        print(f"\n[voice{tag}{label}] {chunk}", flush=True)
         controller.on_stream_chunk(chunk, is_final, intent_text=e2e)
 
-    router = STTRouter(on_barge=_on_barge, on_partial=on_partial, stop_words=stop_words or None)
+    router = STTRouter(
+        on_barge=_on_barge, on_partial=on_partial, stop_words=opts.stop_words or None
+    )
     router.configure_streaming(
         on_stream_parts=_on_stream_parts,
         on_correction=_on_correction,
         on_event=stt_log.log_event if stt_log is not None else None,
-        correction_words=correction_words or None,
+        correction_words=opts.correction_words or None,
+        stream_split=opts.stream_split,
     )
     if on_voice_active is not None:
         router.add_voice_state_hook(on_voice_active)

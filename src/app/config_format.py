@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from adapters.stt import get_stt_plugin
+
 
 def format_shell_config(cfg: Any) -> str:
     """Format shell-safe `KEY=VALUE` lines for `start.sh` without using `eval`."""
@@ -23,26 +25,11 @@ def format_shell_config(cfg: Any) -> str:
     return "\n".join(f"{k}={v}" for k, v in rows)
 
 
-def _format_stt_backend(cfg: Any) -> str:
-    if cfg.stt_backend == "tinyasr":
-        ta = cfg.tinyasr
-        return (
-            f"  [stt.tinyasr] bin={ta.worker_bin} model_dir={ta.model_dir} "
-            f"lang={ta.lang} langs={list(ta.langs)} lid_window_ms={ta.lid_window_ms} "
-            f"lid_min_prob={ta.lid_min_prob} threads={ta.threads} beam={ta.beam} "
-            f"low_cpu={ta.low_cpu} eou={ta.eou} eou_max_silence_ms={ta.eou_max_silence_ms} "
-            f"hotwords={list(ta.hotwords)}"
-        )
-    ga = cfg.gigaam
-    return (
-        f"  [stt.gigaam] python={ga.python_bin} script={ga.script_path} "
-        f"model_dir={ga.model_dir} future_ms={ga.future_ms}"
-    )
-
-
 def format_human_config(cfg: Any, source: Path | str | None) -> str:
     """Format a readable summary of the effective configuration."""
     src_label = str(source) if source is not None else "(built-in defaults)"
+    plugin = get_stt_plugin(cfg.stt_backend)
+    backend_line = plugin.format_config(cfg.stt_options[plugin.name])
     lines = [
         f"comp-use config ({src_label}):",
         f"  [app]     mode={cfg.mode} language={cfg.language} backend={cfg.backend} "
@@ -64,14 +51,19 @@ def format_human_config(cfg: Any, source: Path | str | None) -> str:
         f"rebake_idle_s={cfg.rebake_idle_s} "
         f"thumb={cfg.thumb_w}x{cfg.thumb_h} "
         f"voice_prime={cfg.voice_prime} "
+        f"prime_grace_s={cfg.voice_prime_grace_s} "
+        f"prime_grace_diff={cfg.voice_prime_grace_diff} "
+        f"prime_stale_diff={cfg.voice_prime_stale_diff} "
         f"cursor_park={cfg.cursor_park} "
         f"windows_click_mode={cfg.windows_click_mode}",
         f"  [hud]     enabled={cfg.hud_enabled} auto_launch={cfg.hud_auto_launch} "
         f"port={cfg.hud_port} show_reasoning={cfg.hud_show_reasoning}",
-        f"  [stt]     backend={cfg.stt_backend} silence_ms={cfg.silence_ms} "
+        f"  [stt]     backend={cfg.stt_backend} stream_split={cfg.stt_stream_split} "
+        f"silence_ms={cfg.silence_ms} onset_ms={cfg.onset_ms} "
+        f"preroll_ms={cfg.preroll_ms} chunk_ms={cfg.chunk_ms} "
         f"vad={cfg.vad_threshold} mic={cfg.mic_device or '<default>'} "
         f"stop_words={list(cfg.stt_stop_words) or '<default>'} "
         f"correction_words={list(cfg.stt_correction_words) or '<default>'}",
-        _format_stt_backend(cfg),
+        backend_line,
     ]
     return "\n".join(lines)

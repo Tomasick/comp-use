@@ -6,6 +6,25 @@ import itertools
 
 PUNCT_STRIP = ".,!?;:\"'()[]{}«»—-"
 DEFAULT_STOP_WORDS = ("стоп", "stop", "отмена", "cancel", "хватит", "стой", "abort")
+VALID_STREAM_SPLITS = frozenset({"final", "committed", "sentence", "clause"})
+CLAUSE_CONJUNCTIONS = frozenset(
+    {
+        "и",
+        "а",
+        "затем",
+        "потом",
+        "после",
+        "дальше",
+        "теперь",
+        "ещё",
+        "еще",
+        "плюс",
+        "and",
+        "then",
+        "also",
+        "now",
+    }
+)
 # fmt: off
 NOISE_FILLERS = frozenset({
     "о", "а", "э", "м", "хм", "мм", "эм", "ээ", "аа", "оо", "угу", "ага", "мгм", "угум",
@@ -35,16 +54,36 @@ class Stabilizer:
         self.committed: list[str] = []
         self.prev: list[str] = []
 
-    def feed_partial(self, e2e: str) -> str:
+    def feed_partial(self, e2e: str, *, stable: str = "", allow_conjunction: bool = False) -> str:
         words = e2e.split()
         if not words:
             return ""
         lcp = _common_prefix_len(self.prev, words)
         self.prev = words
         stable_len = min(lcp, max(0, len(words) - 1))
+        if stable:
+            stable_words = stable.split()
+            prefix_match = _common_prefix_len(words, stable_words)
+            stable_len = max(stable_len, prefix_match)
+        if (
+            allow_conjunction
+            and len(words) >= 3
+            and norm_word(words[-1]) in CLAUSE_CONJUNCTIONS
+            and lcp >= len(words) - 1
+        ):
+            stable_len = len(words)
         if stable_len <= len(self.committed):
             return ""
         delta = words[len(self.committed) : stable_len]
+        self.committed.extend(delta)
+        return " ".join(delta)
+
+    def commit_exact(self, stable: str) -> str:
+        """Commit only immutable words reported by the worker (never mutable partials)."""
+        words = stable.split()
+        if len(words) <= len(self.committed):
+            return ""
+        delta = words[len(self.committed) :]
         self.committed.extend(delta)
         return " ".join(delta)
 

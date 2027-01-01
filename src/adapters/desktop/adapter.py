@@ -83,6 +83,8 @@ class DesktopBridgeAdapter:
         raw_path = data.get("path")
         raw_thumb = data.get("thumb_path")
         raw_roi = data.get("roi_changed")
+        raw_pct = data.get("changed_pct")
+        raw_win = data.get("window_sig")
         img_tokens = max(1, round(box.canvas_w / QWEN4_VIT_FACTOR)) * max(
             1, round(box.canvas_h / QWEN4_VIT_FACTOR)
         )
@@ -104,6 +106,12 @@ class DesktopBridgeAdapter:
             thumb_path=str(raw_thumb) if changed and raw_thumb is not None else None,
             thumb_tokens=thumb_tokens,
             roi_changed=bool(raw_roi) if raw_roi is not None else None,
+            changed_pct=(
+                float(raw_pct)
+                if isinstance(raw_pct, (int, float)) and not isinstance(raw_pct, bool)
+                else None
+            ),
+            window_sig=raw_win if isinstance(raw_win, str) and raw_win else None,
         )
 
     def capture(

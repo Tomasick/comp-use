@@ -1,8 +1,11 @@
-//! Streaming Silero VAD + `tinylid` auto-LID + `tinyasr::Session` (EOU + hotwords) pipeline.
+//! 2-thread async Silero VAD + speculative `tinylid` auto-LID + `tinyasr::Session` pipeline.
 
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::Instant;
 
 use serde::Serialize;
@@ -129,6 +132,10 @@ impl UtteranceText {
                 .chain(self.partial_tail.iter()),
         )
     }
+
+    fn format_stable(&self) -> String {
+        format_words(self.committed.iter())
+    }
 }
 
 fn format_words<'a>(words: impl Iterator<Item = &'a Word>) -> String {
@@ -158,6 +165,8 @@ enum OutEvent<'a> {
     Partial {
         raw: &'a str,
         e2e: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stable: Option<&'a str>,
         ts: f64,
         mono_ns: u64,
         infer_ms: f64,
@@ -195,145 +204,109 @@ fn emit(ev: &OutEvent<'_>) {
     }
 }
 
-struct Pipeline {
+enum WorkerMsg {
+    Start {
+        id: u64,
+        preroll: Vec<f32>,
+        ts: f64,
+    },
+    Audio {
+        id: u64,
+        frame: [f32; FRAME_SAMPLES],
+        silence_streak: usize,
+        ts: f64,
+    },
+    End {
+        id: u64,
+        ts: f64,
+    },
+}
+
+struct InferenceEngine {
     args: Args,
     models: Models,
-    vad: Vad,
     lid: Option<tinylid::Model>,
     candidates: Vec<String>,
-    vad_state: VadState,
-    onset_frames: usize,
     silence_frames: usize,
     eou_max_silence_frames: usize,
-    preroll_frames: usize,
-    chunk_frames: usize,
+    chunk_samples: usize,
     lid_window_samples: usize,
-    preroll: VecDeque<[f32; FRAME_SAMPLES]>,
-    lid_buf: Vec<f32>,
     pending: Vec<f32>,
-    active: bool,
+    lid_buf: Vec<f32>,
+    lid_pending: bool,
+    active_id: Option<u64>,
     session: Option<Session<'static>>,
     active_lang: Option<String>,
     active_lid_prob: Option<f32>,
     last_eou_p: Option<f32>,
+    last_ts: f64,
+    last_silence_streak: usize,
     text: UtteranceText,
     last_emitted: String,
-    speech_streak: usize,
-    silence_streak: usize,
-    total_samples: u64,
-    level_tick: u64,
-    level_nonzero: bool,
+    finished_id: Arc<AtomicU64>,
 }
 
-impl Drop for Pipeline {
+impl Drop for InferenceEngine {
     fn drop(&mut self) {
         // Ensure `Session<'static>` referencing `self.models` drops before `self.models`.
         self.session = None;
     }
 }
 
-pub fn run_pipeline(args: Args) -> Result<(), String> {
-    let paths = find_model_files(&args.model_dir, args.lid_model.as_deref())?;
-    let vad_bytes = fs::read(&paths.vad)
-        .map_err(|e| format!("failed to read {}: {e}", paths.vad.display()))?;
-    let mut models =
-        Models::load_file(&paths.tzf, &paths.vad).map_err(|e| format!("load models: {e}"))?;
-    models.set_threads(args.threads.max(1));
-    let vad = Vad::from_onnx(&vad_bytes).map_err(|e| format!("load vad: {e}"))?;
-    let candidates = resolve_candidates(&args.langs, &models.langs());
-    let is_auto = args.lang.eq_ignore_ascii_case("auto");
-    let lid = if is_auto {
-        match paths.lid.as_deref() {
-            Some(p) => Some(load_lid_model(p, &vad_bytes, args.threads)?),
-            None => {
-                eprintln!(
-                    "tinyasr-worker: tinylid.bin not found in {}, falling back to '{}'",
-                    args.model_dir.display(),
-                    candidates.first().map_or("ru", String::as_str)
-                );
-                None
+impl InferenceEngine {
+    fn load(args: Args, finished_id: Arc<AtomicU64>) -> Result<Self, String> {
+        let paths = find_model_files(&args.model_dir, args.lid_model.as_deref())?;
+        let vad_bytes = fs::read(&paths.vad)
+            .map_err(|e| format!("failed to read {}: {e}", paths.vad.display()))?;
+        let mut models =
+            Models::load_file(&paths.tzf, &paths.vad).map_err(|e| format!("load models: {e}"))?;
+        models.set_threads(args.threads.max(1));
+        let candidates = resolve_candidates(&args.langs, &models.langs());
+        let is_auto = args.lang.eq_ignore_ascii_case("auto");
+        let lid = if is_auto {
+            match paths.lid.as_deref() {
+                Some(p) => Some(load_lid_model(p, &vad_bytes, args.threads)?),
+                None => {
+                    eprintln!(
+                        "tinyasr-worker: tinylid.bin not found in {}, falling back to '{}'",
+                        args.model_dir.display(),
+                        candidates.first().map_or("ru", String::as_str)
+                    );
+                    None
+                }
             }
-        }
-    } else {
-        None
-    };
-
-    let mut pipe = Pipeline::new(args, models, vad, lid, candidates);
-    emit(&OutEvent::Ready);
-
-    let stdin = io::stdin();
-    let mut reader = stdin.lock();
-    let mut buf = [0u8; FRAME_BYTES];
-    let mut filled = 0usize;
-    let mut read_buf = [0u8; FRAME_BYTES];
-
-    loop {
-        let n = reader
-            .read(&mut read_buf)
-            .map_err(|e| format!("stdin read error: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        let mut offset = 0usize;
-        while offset < n {
-            let take = (FRAME_BYTES - filled).min(n - offset);
-            buf[filled..filled + take].copy_from_slice(&read_buf[offset..offset + take]);
-            filled += take;
-            offset += take;
-            if filled == FRAME_BYTES {
-                pipe.process_frame(pcm_s16le_to_f32(&buf))?;
-                filled = 0;
-            }
-        }
-    }
-    pipe.finish_utterance();
-    Ok(())
-}
-
-impl Pipeline {
-    fn new(
-        args: Args,
-        models: Models,
-        vad: Vad,
-        lid: Option<tinylid::Model>,
-        candidates: Vec<String>,
-    ) -> Self {
-        let onset_frames = ms_to_frames(args.onset_ms);
+        } else {
+            None
+        };
         let silence_frames = ms_to_frames(args.silence_ms);
         let eou_max_silence_frames = ms_to_frames(args.eou_max_silence_ms).max(silence_frames);
-        let preroll_frames = ms_to_frames(args.preroll_ms);
-        let chunk_frames = ms_to_frames(args.chunk_ms);
+        let chunk_samples = ms_to_frames(args.chunk_ms) * FRAME_SAMPLES;
         let lid_window_samples =
             ((args.lid_window_ms as f64 / 1000.0) * SAMPLE_RATE as f64).round() as usize;
-        Self {
+        let lid_window_samples = lid_window_samples.max(FRAME_SAMPLES);
+        Ok(Self {
             args,
             models,
-            vad,
             lid,
             candidates,
-            vad_state: VadState::new(),
-            onset_frames,
             silence_frames,
             eou_max_silence_frames,
-            preroll_frames,
-            chunk_frames,
-            lid_window_samples: lid_window_samples.max(FRAME_SAMPLES),
-            preroll: VecDeque::with_capacity(preroll_frames),
-            lid_buf: Vec::with_capacity(lid_window_samples.max(FRAME_SAMPLES)),
-            pending: Vec::with_capacity(chunk_frames * FRAME_SAMPLES),
-            active: false,
+            chunk_samples,
+            lid_window_samples,
+            pending: Vec::with_capacity(chunk_samples),
+            lid_buf: Vec::with_capacity(lid_window_samples),
+            lid_pending: false,
+            active_id: None,
             session: None,
             active_lang: None,
             active_lid_prob: None,
             last_eou_p: None,
+            last_ts: 0.0,
+            last_silence_streak: 0,
             text: UtteranceText::default(),
             last_emitted: String::new(),
-            speech_streak: 0,
-            silence_streak: 0,
-            total_samples: 0,
-            level_tick: 0,
-            level_nonzero: false,
-        }
+            finished_id,
+        })
     }
 
     fn use_auto_lid(&self) -> bool {
@@ -342,31 +315,20 @@ impl Pipeline {
             && self.candidates.len() > 1
     }
 
-    fn ts(&self) -> f64 {
-        round3_f64(self.total_samples as f64 / SAMPLE_RATE as f64)
-    }
-
-    fn emit_level(&mut self, frame: &[f32; FRAME_SAMPLES], prob: f32) {
-        self.level_tick += 1;
-        if self.level_tick % 2 != 0 {
-            return;
-        }
-        let level = frame_level(frame);
-        if self.active || level > 0.01 {
-            self.level_nonzero = true;
-            emit(&OutEvent::Level {
-                rms: level,
-                vad: round3(prob),
-            });
-        } else if self.level_nonzero {
-            self.level_nonzero = false;
-            emit(&OutEvent::Level { rms: 0.0, vad: 0.0 });
+    fn default_lang(&self) -> String {
+        if self.args.lang.eq_ignore_ascii_case("auto") {
+            self.candidates
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "ru".to_string())
+        } else {
+            self.args.lang.clone()
         }
     }
 
     fn open_session(&mut self, lang: &str) -> Result<(), String> {
         let models_ref: &Models = &self.models;
-        // SAFETY: `self.models` outlives `self.session` (enforced by `Drop for Pipeline`).
+        // SAFETY: `self.models` outlives `self.session` (enforced by `Drop for InferenceEngine`).
         let static_ref: &'static Models = unsafe { &*(models_ref as *const Models) };
         let opts = Options {
             beam: self.args.beam.max(1),
@@ -383,34 +345,25 @@ impl Pipeline {
         Ok(())
     }
 
-    fn fixed_lang(&self) -> String {
-        if self.args.lang.eq_ignore_ascii_case("auto") {
-            self.candidates
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "ru".to_string())
-        } else {
-            self.args.lang.clone()
-        }
-    }
-
     fn reset_utterance(&mut self) {
         self.session = None;
+        self.active_id = None;
         self.active_lang = None;
         self.active_lid_prob = None;
         self.last_eou_p = None;
+        self.lid_pending = false;
         self.lid_buf.clear();
         self.pending.clear();
-        self.preroll.clear();
         self.text.clear();
         self.last_emitted.clear();
-        self.active = false;
-        self.speech_streak = 0;
-        self.silence_streak = 0;
-        self.vad_state = VadState::new();
+        self.last_silence_streak = 0;
     }
 
-    fn resolve_lid_and_start(&mut self) -> Result<(), String> {
+    fn check_lid(&mut self) -> Result<(), String> {
+        if !self.lid_pending || self.lid_buf.len() < self.lid_window_samples {
+            return Ok(());
+        }
+        self.lid_pending = false;
         let (lang, prob) = select_language(
             self.lid.as_ref(),
             &self.lid_buf,
@@ -418,6 +371,19 @@ impl Pipeline {
             self.args.lid_min_prob,
         );
         self.active_lid_prob = prob.map(round3);
+        let same_lang = self
+            .active_lang
+            .as_deref()
+            .is_some_and(|cur| cur.eq_ignore_ascii_case(&lang));
+        if same_lang {
+            self.lid_buf.clear();
+            return Ok(());
+        }
+        // Detected a different language (e.g. "en"): restart session and replay initial window.
+        self.session = None;
+        self.text.clear();
+        self.last_emitted.clear();
+        self.pending.clear();
         self.open_session(&lang)?;
         self.pending.append(&mut self.lid_buf);
         let _ = self.feed_pending();
@@ -443,10 +409,12 @@ impl Pipeline {
         let formatted = self.text.format();
         if !formatted.is_empty() && formatted != self.last_emitted {
             self.last_emitted = formatted.clone();
+            let stable = self.text.format_stable();
             emit(&OutEvent::Partial {
                 raw: &formatted,
                 e2e: &formatted,
-                ts: self.ts(),
+                stable: (!stable.is_empty()).then_some(stable.as_str()),
+                ts: self.last_ts,
                 mono_ns: mono_ns(),
                 infer_ms,
                 lang: self.active_lang.as_deref(),
@@ -457,13 +425,21 @@ impl Pipeline {
         summary
     }
 
+    fn silence_cutoff(&self) -> usize {
+        if !self.args.eou || self.text.format().is_empty() {
+            return self.silence_frames;
+        }
+        if self.last_eou_p.is_some_and(|p| p < 0.5) {
+            self.eou_max_silence_frames
+        } else {
+            self.silence_frames.max(ms_to_frames(480))
+        }
+    }
+
     fn finish_utterance(&mut self) {
-        if !self.active {
+        let Some(id) = self.active_id else {
             return;
-        }
-        if self.session.is_none() && !self.lid_buf.is_empty() {
-            let _ = self.resolve_lid_and_start();
-        }
+        };
         let _ = self.feed_pending();
         let mut infer_ms = 0.0;
         if let Some(mut session) = self.session.take() {
@@ -479,31 +455,208 @@ impl Pipeline {
         emit(&OutEvent::VoiceEnd {
             raw: &formatted,
             e2e: &formatted,
-            ts: self.ts(),
+            ts: self.last_ts,
             mono_ns: mono_ns(),
             infer_ms,
             lang: self.active_lang.as_deref(),
             lid_prob: self.active_lid_prob,
             eou_p: self.last_eou_p.map(round3),
         });
+        self.finished_id.store(id, Ordering::Release);
         self.reset_utterance();
     }
 
-    fn silence_cutoff(&self) -> usize {
-        if !self.args.eou {
-            return self.silence_frames;
+    fn handle_start(&mut self, id: u64, preroll: Vec<f32>, ts: f64) -> Result<(), String> {
+        if self.active_id.is_some() {
+            self.finish_utterance();
         }
-        if self.last_eou_p.is_some_and(|p| p < 0.5) {
-            self.eou_max_silence_frames
-        } else {
-            self.silence_frames.max(ms_to_frames(560))
+        self.active_id = Some(id);
+        self.last_ts = ts;
+        self.last_silence_streak = 0;
+        let spec_lang = self.default_lang();
+        self.open_session(&spec_lang)?;
+        self.lid_pending = self.use_auto_lid();
+        if self.lid_pending {
+            self.lid_buf.extend_from_slice(&preroll);
+        }
+        self.pending.extend_from_slice(&preroll);
+        let _ = self.feed_pending();
+        self.check_lid()?;
+        Ok(())
+    }
+
+    fn push_audio_frame(&mut self, frame: [f32; FRAME_SAMPLES], silence_streak: usize, ts: f64) {
+        self.last_ts = ts;
+        self.last_silence_streak = silence_streak;
+        if self.lid_pending {
+            self.lid_buf.extend_from_slice(&frame);
+        }
+        self.pending.extend_from_slice(&frame);
+    }
+
+    fn process_pending(&mut self) -> Result<(), String> {
+        if self.lid_pending && self.lid_buf.len() >= self.lid_window_samples {
+            self.check_lid()?;
+        }
+        let mut summary = EventSummary::default();
+        if self.pending.len() >= self.chunk_samples {
+            summary = self.feed_pending();
+        }
+        let fast_eou = self.args.eou
+            && self.last_silence_streak > 0
+            && (self.last_eou_p.is_some_and(|p| p >= 0.75)
+                || (summary.saw_commit && self.last_eou_p.is_some_and(|p| p >= 0.5)));
+        if fast_eou || self.last_silence_streak >= self.silence_cutoff() {
+            self.finish_utterance();
+        }
+        Ok(())
+    }
+
+    fn run_loop(mut self, rx: mpsc::Receiver<WorkerMsg>) -> Result<(), String> {
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                WorkerMsg::Start { id, preroll, ts } => {
+                    self.handle_start(id, preroll, ts)?;
+                }
+                WorkerMsg::Audio {
+                    id,
+                    frame,
+                    silence_streak,
+                    ts,
+                } => {
+                    if self.active_id != Some(id) {
+                        continue;
+                    }
+                    self.push_audio_frame(frame, silence_streak, ts);
+                    let mut deferred: Option<WorkerMsg> = None;
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            WorkerMsg::Audio {
+                                id: nid,
+                                frame: nf,
+                                silence_streak: ns,
+                                ts: nts,
+                            } if nid == id => {
+                                self.push_audio_frame(nf, ns, nts);
+                            }
+                            other => {
+                                deferred = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    self.process_pending()?;
+                    if let Some(d) = deferred {
+                        self.handle_deferred(d)?;
+                    }
+                }
+                WorkerMsg::End { id, ts } => {
+                    if self.active_id == Some(id) {
+                        self.last_ts = ts;
+                        self.finish_utterance();
+                    }
+                }
+            }
+        }
+        self.finish_utterance();
+        Ok(())
+    }
+
+    fn handle_deferred(&mut self, msg: WorkerMsg) -> Result<(), String> {
+        match msg {
+            WorkerMsg::Start { id, preroll, ts } => self.handle_start(id, preroll, ts),
+            WorkerMsg::End { id, ts } => {
+                if self.active_id == Some(id) {
+                    self.last_ts = ts;
+                    self.finish_utterance();
+                }
+                Ok(())
+            }
+            WorkerMsg::Audio { .. } => Ok(()),
+        }
+    }
+}
+
+struct AudioVadLoop {
+    vad: Vad,
+    vad_state: VadState,
+    vad_threshold: f32,
+    onset_frames: usize,
+    preroll_frames: usize,
+    preroll: VecDeque<[f32; FRAME_SAMPLES]>,
+    active: bool,
+    current_id: u64,
+    next_id: u64,
+    speech_streak: usize,
+    silence_streak: usize,
+    total_samples: u64,
+    level_tick: u64,
+    level_nonzero: bool,
+    finished_id: Arc<AtomicU64>,
+    tx: mpsc::Sender<WorkerMsg>,
+}
+
+impl AudioVadLoop {
+    fn new(
+        args: &Args,
+        vad: Vad,
+        finished_id: Arc<AtomicU64>,
+        tx: mpsc::Sender<WorkerMsg>,
+    ) -> Self {
+        let preroll_frames = ms_to_frames(args.preroll_ms);
+        Self {
+            vad,
+            vad_state: VadState::new(),
+            vad_threshold: args.vad_threshold,
+            onset_frames: ms_to_frames(args.onset_ms),
+            preroll_frames,
+            preroll: VecDeque::with_capacity(preroll_frames),
+            active: false,
+            current_id: 0,
+            next_id: 1,
+            speech_streak: 0,
+            silence_streak: 0,
+            total_samples: 0,
+            level_tick: 0,
+            level_nonzero: false,
+            finished_id,
+            tx,
+        }
+    }
+
+    fn ts(&self) -> f64 {
+        round3_f64(self.total_samples as f64 / SAMPLE_RATE as f64)
+    }
+
+    fn emit_level(&mut self, frame: &[f32; FRAME_SAMPLES], prob: f32) {
+        self.level_tick += 1;
+        if self.level_tick % 2 != 0 {
+            return;
+        }
+        let level = frame_level(frame);
+        if self.active || level > 0.01 {
+            self.level_nonzero = true;
+            emit(&OutEvent::Level {
+                rms: level,
+                vad: round3(prob),
+            });
+        } else if self.level_nonzero {
+            self.level_nonzero = false;
+            emit(&OutEvent::Level { rms: 0.0, vad: 0.0 });
         }
     }
 
     fn process_frame(&mut self, frame: [f32; FRAME_SAMPLES]) -> Result<(), String> {
         self.total_samples += FRAME_SAMPLES as u64;
+        if self.active && self.finished_id.load(Ordering::Acquire) == self.current_id {
+            self.active = false;
+            self.speech_streak = 0;
+            self.silence_streak = 0;
+            self.preroll.clear();
+            self.vad_state = VadState::new();
+        }
         let prob = self.vad.chunk(&mut self.vad_state, &frame);
-        let is_speech = prob >= self.args.vad_threshold;
+        let is_speech = prob >= self.vad_threshold;
         self.emit_level(&frame, prob);
 
         if !self.active {
@@ -513,67 +666,110 @@ impl Pipeline {
             self.preroll.push_back(frame);
             self.speech_streak = if is_speech { self.speech_streak + 1 } else { 0 };
             if self.speech_streak >= self.onset_frames {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.current_id = id;
                 self.active = true;
                 self.silence_streak = 0;
                 emit(&OutEvent::VoiceStart {
                     ts: self.ts(),
                     mono_ns: mono_ns(),
                 });
-                if self.use_auto_lid() {
-                    while let Some(pf) = self.preroll.pop_front() {
-                        self.lid_buf.extend_from_slice(&pf);
-                    }
-                    if self.lid_buf.len() >= self.lid_window_samples {
-                        self.resolve_lid_and_start()?;
-                    }
-                } else {
-                    let lang = self.fixed_lang();
-                    self.open_session(&lang)?;
-                    while let Some(pf) = self.preroll.pop_front() {
-                        self.pending.extend_from_slice(&pf);
-                    }
-                    let _ = self.feed_pending();
+                let mut preroll = Vec::with_capacity(self.preroll.len() * FRAME_SAMPLES);
+                while let Some(pf) = self.preroll.pop_front() {
+                    preroll.extend_from_slice(&pf);
                 }
+                let _ = self.tx.send(WorkerMsg::Start {
+                    id,
+                    preroll,
+                    ts: self.ts(),
+                });
             }
             return Ok(());
         }
 
-        if is_speech {
-            self.silence_streak = 0;
-        } else {
-            self.silence_streak += 1;
-        }
-
-        if self.session.is_none() {
-            self.lid_buf.extend_from_slice(&frame);
-            if self.lid_buf.len() >= self.lid_window_samples
-                || self.silence_streak >= self.silence_frames
-            {
-                self.resolve_lid_and_start()?;
-            }
-            if self.silence_streak >= self.silence_cutoff() {
-                self.finish_utterance();
-            }
-            return Ok(());
-        }
-
-        self.pending.extend_from_slice(&frame);
-        let mut summary = EventSummary::default();
-        if self.pending.len() >= self.chunk_frames * FRAME_SAMPLES {
-            summary = self.feed_pending();
-        }
-        if self.args.eou
-            && summary.saw_commit
-            && self.silence_streak > 0
-            && self.last_eou_p.is_some_and(|p| p >= 0.5)
-        {
-            self.finish_utterance();
-            return Ok(());
-        }
-        if self.silence_streak >= self.silence_cutoff() {
-            self.finish_utterance();
-        }
+        self.silence_streak = if is_speech { 0 } else { self.silence_streak + 1 };
+        let _ = self.tx.send(WorkerMsg::Audio {
+            id: self.current_id,
+            frame,
+            silence_streak: self.silence_streak,
+            ts: self.ts(),
+        });
         Ok(())
+    }
+
+    fn finish(self) {
+        if self.active {
+            let _ = self.tx.send(WorkerMsg::End {
+                id: self.current_id,
+                ts: self.ts(),
+            });
+        }
+    }
+}
+
+pub fn run_pipeline(args: Args) -> Result<(), String> {
+    let paths = find_model_files(&args.model_dir, args.lid_model.as_deref())?;
+    let vad_bytes = fs::read(&paths.vad)
+        .map_err(|e| format!("failed to read {}: {e}", paths.vad.display()))?;
+    let vad = Vad::from_onnx(&vad_bytes).map_err(|e| format!("load vad: {e}"))?;
+
+    let (tx, rx) = mpsc::channel::<WorkerMsg>();
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+    let finished_id = Arc::new(AtomicU64::new(0));
+    let worker_finished = Arc::clone(&finished_id);
+    let worker_args = args.clone();
+
+    let infer_handle = thread::spawn(move || {
+        let engine = match InferenceEngine::load(worker_args, worker_finished) {
+            Ok(e) => {
+                let _ = ready_tx.send(Ok(()));
+                e
+            }
+            Err(err) => {
+                let _ = ready_tx.send(Err(err.clone()));
+                return Err(err);
+            }
+        };
+        engine.run_loop(rx)
+    });
+
+    match ready_rx.recv() {
+        Ok(Ok(())) => emit(&OutEvent::Ready),
+        Ok(Err(err)) => return Err(err),
+        Err(_) => return Err("inference thread exited during startup".to_string()),
+    }
+
+    let mut audio = AudioVadLoop::new(&args, vad, finished_id, tx);
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut buf = [0u8; FRAME_BYTES];
+    let mut filled = 0usize;
+    let mut read_buf = [0u8; FRAME_BYTES];
+
+    loop {
+        let n = reader
+            .read(&mut read_buf)
+            .map_err(|e| format!("stdin read error: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let mut offset = 0usize;
+        while offset < n {
+            let take = (FRAME_BYTES - filled).min(n - offset);
+            buf[filled..filled + take].copy_from_slice(&read_buf[offset..offset + take]);
+            filled += take;
+            offset += take;
+            if filled == FRAME_BYTES {
+                audio.process_frame(pcm_s16le_to_f32(&buf))?;
+                filled = 0;
+            }
+        }
+    }
+    audio.finish();
+    match infer_handle.join() {
+        Ok(res) => res,
+        Err(_) => Err("inference thread panicked".to_string()),
     }
 }
 
@@ -605,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn utterance_text_tracks_commit_partial_and_eou() {
+    fn utterance_text_tracks_commit_partial_stable_and_eou() {
         let mut ut = UtteranceText::default();
         let s1 = ut.apply_events(vec![
             Event::Partial {
@@ -617,6 +813,7 @@ mod tests {
         assert!(!s1.saw_commit);
         assert_eq!(s1.last_eou_p, Some(0.2));
         assert_eq!(ut.format(), "Открой Reddit");
+        assert_eq!(ut.format_stable(), "");
 
         let s2 = ut.apply_events(vec![
             Event::Commit(vec![word("Открой", false), word("Reddit.", false)]),
@@ -625,5 +822,6 @@ mod tests {
         assert!(s2.saw_commit);
         assert_eq!(s2.last_eou_p, Some(0.91));
         assert_eq!(ut.format(), "Открой Reddit.");
+        assert_eq!(ut.format_stable(), "Открой Reddit.");
     }
 }

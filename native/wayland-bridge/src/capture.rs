@@ -16,6 +16,7 @@ use crate::bmp::{
     draw_cursor_hotspot, encode_letterbox_bmp, encode_thumb_bmp, fast_frame_hash_region,
     fast_roi_hash, resize_mode_name, LetterboxParams, PixelOrder, ShmRing,
 };
+use bridge_core::bmp::{fast_tile_hashes, tile_diff_ratio, TILE_COUNT};
 use crate::hyprland::HyprMonitor;
 use crate::protocol::mono_ns;
 use crate::shm::create_memfd;
@@ -180,6 +181,7 @@ pub struct CaptureOutput {
     pub path: Option<String>,
     pub thumb_path: Option<String>,
     pub changed: bool,
+    pub changed_pct: f32,
     pub roi_changed: Option<bool>,
     pub taken_ms: f64,
     pub content_w: u32,
@@ -217,6 +219,8 @@ struct CachedGrab {
     order: PixelOrder,
     y_invert: bool,
     raw_bytes: usize,
+    pending_sig: Option<(u64, u32, u32, Option<(u32, u32)>)>,
+    pending_tiles: Option<[u64; TILE_COUNT]>,
 }
 
 struct GrabMeta {
@@ -243,6 +247,7 @@ pub struct Capturer {
     thumb_ring: ShmRing,
     buffers: HashMap<String, ShmBuffer>,
     last_hashes: HashMap<String, (u64, u32, u32, Option<(u32, u32)>)>,
+    last_tiles: HashMap<String, [u64; TILE_COUNT]>,
     last_grabs: HashMap<String, CachedGrab>,
 }
 
@@ -253,6 +258,7 @@ impl Capturer {
             thumb_ring,
             buffers: HashMap::new(),
             last_hashes: HashMap::new(),
+            last_tiles: HashMap::new(),
             last_grabs: HashMap::new(),
         }
     }
@@ -409,10 +415,25 @@ impl Capturer {
                         mode.thumb_dims,
                     )?;
                     let encode_dur_ns = (mono_ns() - encode_start_ns).max(0);
+                    let changed_pct = cached
+                        .pending_tiles
+                        .map(|t| {
+                            self.last_tiles
+                                .get(monitor_name)
+                                .map_or(1.0, |prev| tile_diff_ratio(prev, &t))
+                        })
+                        .unwrap_or(1.0);
+                    if let Some(sig) = cached.pending_sig {
+                        self.last_hashes.insert(monitor_name.to_string(), sig);
+                    }
+                    if let Some(tiles) = cached.pending_tiles {
+                        self.last_tiles.insert(monitor_name.to_string(), tiles);
+                    }
                     return Ok(CaptureOutput {
                         path: Some(path.to_string_lossy().into_owned()),
                         thumb_path,
                         changed: true,
+                        changed_pct,
                         roi_changed: None,
                         taken_ms: t0.elapsed().as_secs_f64() * 1000.0,
                         content_w: box_cfg.content_w,
@@ -459,31 +480,46 @@ impl Capturer {
         let box_cfg = LetterboxParams::compute(w, h, canvas_w, canvas_h, active_w, active_h);
         let bytes = self.buffers.get(monitor_name).unwrap().bytes();
         let raw_bytes = bytes.len();
-        self.last_grabs.insert(
-            monitor_name.to_string(),
-            CachedGrab { w, h, stride, order, y_invert, raw_bytes },
-        );
         let hash_start_ns = mono_ns();
         let cursor_pair = cursor_ctx.0.zip(cursor_ctx.1);
         let (skip_top, skip_bottom) = hash_insets(cursor_pair);
         let hash = fast_frame_hash_region(bytes, h, stride, y_invert, skip_top, skip_bottom);
+        let curr_tiles = fast_tile_hashes(bytes, w, h, stride, y_invert, skip_top, skip_bottom);
         let hash_dur_ns = (mono_ns() - hash_start_ns).max(0);
         let resize_mode = resize_mode_name(w, h, box_cfg);
         let cursor_canvas = cursor_pair.and_then(|(pos, mon)| cursor_to_canvas(pos, mon, box_cfg));
         let sig = frame_sig(hash, w, h, cursor_canvas);
         let changed = mode.force || self.last_hashes.get(monitor_name) != Some(&sig);
+        let changed_pct = if !changed {
+            0.0
+        } else {
+            self.last_tiles
+                .get(monitor_name)
+                .map_or(1.0, |prev| tile_diff_ratio(prev, &curr_tiles))
+        };
         let roi_changed = focus_px.map(|(fx, fy)| {
             let curr = fast_roi_hash(bytes, w, h, stride, y_invert, fx, fy, mode.focus_radius);
             prev_roi_hash.map(|prev| prev != curr).unwrap_or(changed)
         });
+        self.last_grabs.insert(
+            monitor_name.to_string(),
+            CachedGrab {
+                w,
+                h,
+                stride,
+                order,
+                y_invert,
+                raw_bytes,
+                pending_sig: Some(sig),
+                pending_tiles: Some(curr_tiles),
+            },
+        );
         if mode.probe_only || !changed {
-            if changed {
-                self.last_hashes.insert(monitor_name.to_string(), sig);
-            }
             return Ok(CaptureOutput {
                 path: None,
                 thumb_path: None,
                 changed,
+                changed_pct,
                 roi_changed,
                 taken_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 content_w: box_cfg.content_w,
@@ -504,6 +540,7 @@ impl Capturer {
             });
         }
         self.last_hashes.insert(monitor_name.to_string(), sig);
+        self.last_tiles.insert(monitor_name.to_string(), curr_tiles);
         let encode_start_ns = mono_ns();
         let mut bmp = encode_letterbox_bmp(bytes, w, h, stride, order, y_invert, box_cfg);
         if let Some((cx, cy)) = cursor_canvas {
@@ -526,6 +563,7 @@ impl Capturer {
             path: Some(path.to_string_lossy().into_owned()),
             thumb_path,
             changed: true,
+            changed_pct,
             roi_changed: None,
             taken_ms: t0.elapsed().as_secs_f64() * 1000.0,
             content_w: box_cfg.content_w,

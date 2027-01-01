@@ -42,6 +42,7 @@ class STTRouter:
         self._on_stream_parts: Callable[[str, str, bool], None] | None = None
         self._on_correction: Callable[[str], None] | None = None
         self._on_event: Callable[[dict[str, Any]], None] | None = None
+        self._stream_split: str = "sentence"
 
     def set_voice_hooks(
         self,
@@ -67,12 +68,14 @@ class STTRouter:
         on_correction: Callable[[str], None] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         correction_words: tuple[str, ...] | list[str] | None = None,
+        stream_split: str = "sentence",
     ) -> None:
         """Attach optional streaming clause dispatch, soft corrections, and event logger."""
         self._on_stream_chunk = on_stream_chunk
         self._on_stream_parts = on_stream_parts
         self._on_correction = on_correction
         self._on_event = on_event
+        self._stream_split = stream_split.strip().lower() or "sentence"
         if correction_words is not None:
             self._correction = BargeInDetector(correction_words, max_word_index=2)
 
@@ -110,12 +113,27 @@ class STTRouter:
         if self._on_stream_chunk is not None:
             self._on_stream_chunk(format_dual_head_text(e2e, raw), is_final)
 
-    def _handle_partial(self, e2e: str, raw: str = "") -> None:
-        delta = self.stabilizer.feed_partial(e2e)
+    def _handle_partial(self, e2e: str, raw: str = "", *, stable: str = "") -> None:
+        has_stream = self._on_stream_chunk is not None or self._on_stream_parts is not None
+        if self._stream_split == "final":
+            if self.on_partial is not None:
+                self.on_partial(e2e, "")
+            return
+        if self._stream_split == "committed":
+            delta = self.stabilizer.commit_exact(stable) if stable else ""
+            if self.on_partial is not None:
+                self.on_partial(e2e, delta)
+            if has_stream and delta and not is_noise_utterance(delta):
+                self._emit_chunk(delta, delta, False)
+            return
+        is_clause = self._stream_split == "clause"
+        delta = self.stabilizer.feed_partial(e2e, stable=stable, allow_conjunction=is_clause)
         if self.on_partial is not None:
             self.on_partial(e2e, delta)
-        if (self._on_stream_chunk is not None or self._on_stream_parts is not None) and delta:
-            parts = self._chunker.feed_delta_parts(delta, is_noise=is_noise_utterance, raw=raw)
+        if has_stream and delta:
+            parts = self._chunker.feed_delta_parts(
+                delta, is_noise=is_noise_utterance, raw=raw, split_conjunctions=is_clause
+            )
             if parts is not None:
                 self._emit_chunk(parts[0], parts[1], False)
 
@@ -127,9 +145,10 @@ class STTRouter:
             return
         raw = str(event.get("raw") or "")
         e2e = str(event.get("e2e") or "")
+        stable = str(event.get("stable") or "")
         self._check_interrupts(raw)
         if ev_type == "partial" and not self.barge_triggered:
-            self._handle_partial(e2e, raw)
+            self._handle_partial(e2e, raw, stable=stable)
         elif ev_type == "voice_end":
             self._handle_voice_end(e2e, raw)
 
@@ -164,7 +183,12 @@ class STTRouter:
             self._emit_final(full, raw_fallback=True)
             return
         if self._on_stream_chunk is not None or self._on_stream_parts is not None:
-            parts = self._chunker.flush_parts(tail, is_noise=is_noise_utterance, raw=raw)
-            if parts is not None:
-                self._emit_chunk(parts[0], parts[1], True)
+            if self._stream_split == "final":
+                self._chunker.reset()
+                if not is_noise_utterance(full):
+                    self._emit_chunk(full, raw, True)
+            else:
+                parts = self._chunker.flush_parts(tail, is_noise=is_noise_utterance, raw=raw)
+                if parts is not None:
+                    self._emit_chunk(parts[0], parts[1], True)
         self._emit_final(full)

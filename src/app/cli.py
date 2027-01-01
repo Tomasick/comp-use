@@ -15,18 +15,24 @@ from adapters.basalt_log import BasaltEngineLogTailer
 from adapters.desktop import create_desktop_backend
 from adapters.perfetto import export_perfetto
 from adapters.stt import (
-    GigaAMOptions,
     SttCommonConfig,
     SttWorker,
-    TinyASROptions,
     create_stt_worker,
+    get_stt_plugin,
 )
+from adapters.stt_router import STTRouter
 from adapters.stt_stream import SttLogger
 from app.cli_args import build_harness_config, build_parser, parse_cli_args
 from app.dataset import DatasetRecorder, TaskCaptureHandle
 from app.hud_bridge import HudBridge, run_voice_dry_run_with_hud, start_hud_bridge
 from app.runlog import AsyncLogSaver, LogSaveJob, make_run_dir
-from app.voice import VoiceController, build_voice_router, make_stt_log_path, run_voice_dry_run
+from app.voice import (
+    VoiceController,
+    VoiceRouterOptions,
+    build_voice_router,
+    make_stt_log_path,
+    run_voice_dry_run,
+)
 from core.prompt import build_machine_description
 from engine.history_models import HistoryBudget
 from engine.ports import SessionHooks, SessionResult
@@ -216,38 +222,18 @@ async def _exec_chat(
 
 
 def _make_worker(args: argparse.Namespace) -> SttWorker:
+    plugin = get_stt_plugin(args.stt_backend)
     common = SttCommonConfig(
         vad_threshold=args.vad_threshold,
         silence_ms=args.silence_ms,
+        onset_ms=args.onset_ms,
+        preroll_ms=args.preroll_ms,
+        chunk_ms=args.chunk_ms,
         audio_path=args.audio,
         source=args.mic_device,
     )
-    if args.stt_backend == "tinyasr":
-        langs = tuple(s.strip().lower() for s in str(args.stt_langs).split(",") if s.strip())
-        options: TinyASROptions | GigaAMOptions = TinyASROptions(
-            worker_bin=args.stt_bin,
-            model_dir=args.stt_tinyasr_model_dir,
-            lang=args.stt_lang,
-            langs=langs or ("ru", "en"),
-            lid_model=args.stt_lid_model,
-            lid_window_ms=args.stt_lid_window_ms,
-            lid_min_prob=args.stt_lid_min_prob,
-            threads=args.stt_threads,
-            beam=args.stt_beam,
-            low_cpu=args.stt_low_cpu,
-            eou=args.stt_eou,
-            eou_max_silence_ms=args.stt_eou_max_silence_ms,
-            hotwords=args.stt_hotwords,
-            context_score=args.stt_context_score,
-        )
-    else:
-        options = GigaAMOptions(
-            python_bin=args.stt_python,
-            script_path=args.stt_script,
-            model_dir=args.stt_model_dir,
-            future_ms=args.future_ms,
-        )
-    return create_stt_worker(args.stt_backend, common, options)
+    options = plugin.options_from_cli(args.stt_base_options[plugin.name], args)
+    return create_stt_worker(plugin.name, common, options)
 
 
 def _print_partial(e2e: str, _delta: str) -> None:
@@ -263,6 +249,10 @@ def _make_voice_active_cb(
         loop.call_soon_threadsafe(session.notify_voice_active, active)
 
     return _cb
+
+
+def _run_worker(worker: SttWorker, router: STTRouter) -> None:
+    worker.run(router, on_ready=lambda: print(f"{worker.backend_name} STT ready.", flush=True))
 
 
 async def _exec_voice(
@@ -293,17 +283,13 @@ async def _exec_voice(
     )
     controller.set_task_start_hook(_on_task_start)
     cb = _make_voice_active_cb(loop, session)
-    router = build_voice_router(
-        controller, stt_log, _print_partial, cb, args.stt_stop_words, args.stt_correction_words
-    )
+    opts = VoiceRouterOptions(args.stt_stop_words, args.stt_correction_words, args.stt_stream_split)
+    router = build_voice_router(controller, stt_log, _print_partial, cb, opts)
     if hud is not None:
         hud.attach_stt_router(router)
     print(f"comp-use voice ({session.monitor.name}). Say 'stop'/'стоп' or Double-Esc.", flush=True)
     try:
-        await loop.run_in_executor(
-            None,
-            lambda: worker.run(router, on_ready=lambda: print("GigaAM-v4 STT ready.", flush=True)),
-        )
+        await loop.run_in_executor(None, _run_worker, worker, router)
         if args.audio is not None:
             await controller.wait_idle()
     except KeyboardInterrupt:

@@ -137,6 +137,32 @@ pub fn active_window_class() -> Option<String> {
     query("j/activewindow").ok().and_then(|s| parse_active_window_class(&s))
 }
 
+pub fn parse_active_window_sig(raw: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let cls = ["class", "initialClass"]
+        .into_iter()
+        .find_map(|k| {
+            val.get(k)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
+    let title = val
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if cls.is_empty() && title.is_empty() {
+        return None;
+    }
+    Some(format!("{cls}|{title}"))
+}
+
+pub fn active_window_sig() -> Option<String> {
+    query("j/activewindow").ok().and_then(|s| parse_active_window_sig(&s))
+}
+
 pub fn is_terminal_class(class: &str) -> bool {
     matches!(
         class.trim().to_ascii_lowercase().as_str(),
@@ -262,5 +288,18 @@ mod tests {
         assert!(!is_terminal_class("google-chrome"));
         assert!(!is_terminal_class("firefox"));
         assert!(!is_terminal_class("telegram-desktop"));
+    }
+
+    #[test]
+    fn parses_active_window_sig_with_class_and_title() {
+        assert_eq!(
+            parse_active_window_sig(r#"{"class":"google-chrome","title":"YouTube - Chrome"}"#),
+            Some("google-chrome|YouTube - Chrome".into())
+        );
+        assert_eq!(
+            parse_active_window_sig(r#"{"class":"","initialClass":"kitty","title":""}"#),
+            Some("kitty|".into())
+        );
+        assert_eq!(parse_active_window_sig(r#"{}"#), None);
     }
 }

@@ -140,5 +140,8 @@ class HarnessConfig:
     thumb_w: int = 512
     thumb_h: int = 288
     voice_prime: bool = True
+    voice_prime_grace_s: float = 2.5
+    voice_prime_grace_diff: float = 0.35
+    voice_prime_stale_diff: float = 0.05
     cursor_park: str = "action"
     windows_click_mode: str = "mouse"

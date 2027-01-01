@@ -8,14 +8,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from adapters.stt import GigaAMOptions, TinyASROptions, available_stt_backends
-from app.config_format import format_human_config, format_shell_config
-from app.config_stt import (
+from adapters.stt import (
+    all_stt_plugins,
+    available_stt_backends,
     default_stt_python,
     default_tinyasr_bin,
-    parse_gigaam,
-    parse_tinyasr,
 )
+from adapters.stt.base import opt_str, parse_str_tuple, resolve_path
+from adapters.stt_text import VALID_STREAM_SPLITS
+from app.config_format import format_human_config, format_shell_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config.toml"
@@ -28,19 +29,8 @@ VALID_CURSOR_PARKS = frozenset({"task", "action"})
 VALID_WIN_CLICK_MODES = frozenset({"mouse", "pen"})
 
 
-def _default_gigaam() -> GigaAMOptions:
-    return GigaAMOptions(
-        python_bin=default_stt_python(REPO_ROOT),
-        script_path=REPO_ROOT / "stt" / "worker.py",
-        model_dir=REPO_ROOT / "stt" / "models" / "gigaam-v4-320ms",
-    )
-
-
-def _default_tinyasr() -> TinyASROptions:
-    return TinyASROptions(
-        worker_bin=default_tinyasr_bin(REPO_ROOT),
-        model_dir=REPO_ROOT / "stt" / "models" / "tinyasr",
-    )
+def _default_stt_options() -> dict[str, Any]:
+    return {p.name: p.default_options(REPO_ROOT) for p in all_stt_plugins()}
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +72,9 @@ class AppConfig:
     thumb_w: int = 512
     thumb_h: int = 288
     voice_prime: bool = True
+    voice_prime_grace_s: float = 2.5
+    voice_prime_grace_diff: float = 0.35
+    voice_prime_stale_diff: float = 0.05
     cursor_park: str = "action"
     windows_click_mode: str = "mouse"
     hud_enabled: bool = False
@@ -89,13 +82,24 @@ class AppConfig:
     hud_port: int = 8765
     hud_show_reasoning: bool = False
     stt_backend: str = "tinyasr"
-    silence_ms: int = 480
+    stt_stream_split: str = "committed"
+    silence_ms: int = 320
+    onset_ms: int = 64
+    preroll_ms: int = 192
+    chunk_ms: int = 64
     vad_threshold: float = 0.5
     mic_device: str | None = None
     stt_stop_words: tuple[str, ...] = ()
     stt_correction_words: tuple[str, ...] = ()
-    gigaam: GigaAMOptions = field(default_factory=_default_gigaam)
-    tinyasr: TinyASROptions = field(default_factory=_default_tinyasr)
+    stt_options: dict[str, Any] = field(default_factory=_default_stt_options)
+
+    @property
+    def gigaam(self) -> Any:
+        return self.stt_options["gigaam"]
+
+    @property
+    def tinyasr(self) -> Any:
+        return self.stt_options["tinyasr"]
 
     @property
     def stt_python(self) -> Path:
@@ -122,24 +126,6 @@ class AppConfig:
         return self.tinyasr.lang
 
 
-def _resolve_path(raw: str, base: Path) -> Path:
-    path = Path(raw)
-    return path if path.is_absolute() else base / path
-
-
-def _opt_str(val: Any) -> str | None:
-    text = str(val).strip() if val is not None else ""
-    return text or None
-
-
-def _parse_str_tuple(val: Any, field_name: str) -> tuple[str, ...]:
-    if val is None:
-        return ()
-    if not isinstance(val, list):
-        raise ValueError(f"config option {field_name} must be a list of strings")
-    return tuple(s for item in val if (s := str(item).strip()))
-
-
 def _section(data: dict[str, Any], name: str) -> dict[str, Any]:
     val = data.get(name, {})
     if not isinstance(val, dict):
@@ -156,6 +142,7 @@ def _validate(cfg: AppConfig) -> AppConfig:
         ("[session].cursor_park", cfg.cursor_park, VALID_CURSOR_PARKS),
         ("[session].windows_click_mode", cfg.windows_click_mode, VALID_WIN_CLICK_MODES),
         ("[stt].backend", cfg.stt_backend, frozenset(available_stt_backends())),
+        ("[stt].stream_split", cfg.stt_stream_split, VALID_STREAM_SPLITS),
     )
     for field_name, val, allowed in checks:
         if val not in allowed:
@@ -170,18 +157,18 @@ def _parse_app_and_basalt(data: dict[str, Any], base: Path) -> dict[str, Any]:
         "mode": str(app.get("mode", "voice")).strip().lower(),
         "language": str(app.get("language", "en")).strip().lower(),
         "backend": str(plat.get("backend", "auto")).strip().lower(),
-        "monitor": _opt_str(app.get("monitor")),
-        "runs_dir": _resolve_path(str(app.get("runs_dir", "runs")), base),
+        "monitor": opt_str(app.get("monitor")),
+        "runs_dir": resolve_path(str(app.get("runs_dir", "runs")), base),
         "save_logs": bool(app.get("save_logs", True)),
         "show_trace": bool(app.get("show_trace", True)),
         "desktop_machine": str(desk.get("machine", "")).strip(),
         "desktop_keybinds": str(desk.get("keybinds", "")).strip(),
-        "basalt_dir": _resolve_path(str(bas.get("dir", "basalt")), base),
-        "basalt_config": _resolve_path(str(bas.get("config", "basalt/basalt_config.json")), base),
+        "basalt_dir": resolve_path(str(bas.get("dir", "basalt")), base),
+        "basalt_config": resolve_path(str(bas.get("config", "basalt/basalt_config.json")), base),
         "basalt_url": str(bas.get("url", "http://127.0.0.1:8080")).strip(),
         "basalt_model": str(bas.get("model", "qwen4")).strip(),
         "basalt_auto_start": bool(bas.get("auto_start", True)),
-        "basalt_extra_path": _parse_str_tuple(bas.get("extra_path"), "[basalt].extra_path"),
+        "basalt_extra_path": parse_str_tuple(bas.get("extra_path"), "[basalt].extra_path"),
     }
 
 
@@ -208,6 +195,9 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
         "thumb_w": int(ses.get("thumb_w", 512)),
         "thumb_h": int(ses.get("thumb_h", 288)),
         "voice_prime": bool(ses.get("voice_prime", True)),
+        "voice_prime_grace_s": float(ses.get("voice_prime_grace_s", 2.5)),
+        "voice_prime_grace_diff": float(ses.get("voice_prime_grace_diff", 0.35)),
+        "voice_prime_stale_diff": float(ses.get("voice_prime_stale_diff", 0.05)),
         "cursor_park": str(ses.get("cursor_park", "action")).strip().lower(),
         "windows_click_mode": str(ses.get("windows_click_mode", "mouse")).strip().lower(),
     }
@@ -215,22 +205,29 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
 
 def _parse_hud_and_stt(data: dict[str, Any], base: Path) -> dict[str, Any]:
     hud, stt = _section(data, "hud"), _section(data, "stt")
-    backend = str(stt.get("backend", "tinyasr")).strip().lower()
+    plugins = all_stt_plugins()
+    stt_opts = {
+        plugin.name: plugin.parse_config(_section(stt, plugin.name), stt, base)
+        for plugin in plugins
+    }
     return {
         "hud_enabled": bool(hud.get("enabled", False)),
         "hud_auto_launch": bool(hud.get("auto_launch", True)),
         "hud_port": int(hud.get("port", 8765)),
         "hud_show_reasoning": bool(hud.get("show_reasoning", False)),
-        "stt_backend": backend,
-        "silence_ms": int(stt.get("silence_ms", 480)),
+        "stt_backend": str(stt.get("backend", "tinyasr")).strip().lower(),
+        "stt_stream_split": str(stt.get("stream_split", "committed")).strip().lower(),
+        "silence_ms": int(stt.get("silence_ms", 320)),
+        "onset_ms": int(stt.get("onset_ms", 64)),
+        "preroll_ms": int(stt.get("preroll_ms", 192)),
+        "chunk_ms": int(stt.get("chunk_ms", 64)),
         "vad_threshold": float(stt.get("vad_threshold", 0.5)),
-        "mic_device": _opt_str(stt.get("mic_device")),
-        "stt_stop_words": _parse_str_tuple(stt.get("stop_words"), "[stt].stop_words"),
-        "stt_correction_words": _parse_str_tuple(
+        "mic_device": opt_str(stt.get("mic_device")),
+        "stt_stop_words": parse_str_tuple(stt.get("stop_words"), "[stt].stop_words"),
+        "stt_correction_words": parse_str_tuple(
             stt.get("correction_words"), "[stt].correction_words"
         ),
-        "gigaam": parse_gigaam(stt, base),
-        "tinyasr": parse_tinyasr(stt, backend, base),
+        "stt_options": stt_opts,
     }
 
 

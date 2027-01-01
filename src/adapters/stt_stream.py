@@ -9,6 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
+from adapters.stt_text import CLAUSE_CONJUNCTIONS, norm_word
+
 SENTENCE_PUNCT = ".!?"
 DEFAULT_CORRECTION_WORDS = ("нет", "подожди", "погоди", "куда", "no", "wait", "hold")
 RESET_PHRASES = frozenset(
@@ -170,13 +172,25 @@ class ClauseChunker:
         return raw_slice
 
     def feed_delta_parts(
-        self, delta: str, *, is_noise: Callable[[str], bool], raw: str = ""
+        self,
+        delta: str,
+        *,
+        is_noise: Callable[[str], bool],
+        raw: str = "",
+        split_conjunctions: bool = False,
     ) -> tuple[str, str] | None:
-        """Append confirmed words and emit `(e2e, raw)` on a complete sentence boundary."""
+        """Append confirmed words and emit `(e2e, raw)` on sentence end (or conjunction)."""
         words = delta.split()
         if not words:
             return None
         self._buf.extend(words)
+        if split_conjunctions:
+            for idx in range(2, len(self._buf)):
+                if norm_word(self._buf[idx]) in CLAUSE_CONJUNCTIONS:
+                    prefix = " ".join(self._buf[:idx])
+                    if not is_noise(prefix):
+                        del self._buf[:idx]
+                        return prefix, self._slice_raw(raw, limit=idx)
         candidate = " ".join(self._buf)
         if is_noise(candidate):
             return None
@@ -208,7 +222,7 @@ class ClauseChunker:
 
 
 class SttLogger:
-    """Thread-safe NDJSON timeline logger for Silero VAD + GigaAM-v4 events and actions."""
+    """Thread-safe NDJSON timeline logger for CPU STT events and actions."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -250,6 +264,7 @@ class SttLogger:
                     "infer_ms": event.get("infer_ms"),
                     "raw": event.get("raw"),
                     "e2e": event.get("e2e"),
+                    **({k: event[k] for k in ("lang", "lid_prob", "eou_p") if k in event}),
                 }
             )
             if ev_type == "voice_end":

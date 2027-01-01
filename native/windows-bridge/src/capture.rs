@@ -4,8 +4,9 @@
 mod imp {
     use crate::monitors::WinMonitor;
     use bridge_core::bmp::{
-        FrameRing, LetterboxParams, PixelOrder, draw_cursor_hotspot, encode_letterbox_bmp,
-        encode_thumb_bmp, fast_frame_hash_region, fast_roi_hash, resize_mode_name,
+        FrameRing, LetterboxParams, PixelOrder, TILE_COUNT, draw_cursor_hotspot,
+        encode_letterbox_bmp, encode_thumb_bmp, fast_frame_hash_region, fast_roi_hash,
+        fast_tile_hashes, resize_mode_name, tile_diff_ratio,
     };
     use bridge_core::protocol::mono_ns;
     use std::collections::HashMap;
@@ -49,6 +50,7 @@ mod imp {
         pub path: Option<String>,
         pub thumb_path: Option<String>,
         pub changed: bool,
+        pub changed_pct: f32,
         pub roi_changed: Option<bool>,
         pub taken_ms: f64,
         pub content_w: u32,
@@ -317,6 +319,7 @@ mod imp {
         thumb_ring: FrameRing,
         duplicators: HashMap<String, OutputDuplicator>,
         last_sig: HashMap<String, (u64, u32, u32, Option<(u32, u32)>)>,
+        last_tiles: HashMap<String, [u64; TILE_COUNT]>,
         cached_raw: HashMap<String, (Vec<u8>, u32, u32)>,
         bmp_buf: Vec<u8>,
         thumb_buf: Vec<u8>,
@@ -329,6 +332,7 @@ mod imp {
                 thumb_ring,
                 duplicators: HashMap::new(),
                 last_sig: HashMap::new(),
+                last_tiles: HashMap::new(),
                 cached_raw: HashMap::new(),
                 bmp_buf: Vec::new(),
                 thumb_buf: Vec::new(),
@@ -422,9 +426,17 @@ mod imp {
             });
             let hash_start_ns = mono_ns();
             let hash = fast_frame_hash_region(&raw, src_w, src_h, src_w * 4, 0, 0);
+            let curr_tiles = fast_tile_hashes(&raw, src_w, src_h, src_w * 4, false, 0, 0);
             let hash_dur_ns = (mono_ns() - hash_start_ns).max(0);
             let sig = (hash, src_w, src_h, cursor_canvas);
             let changed = mode.force || self.last_sig.get(&mon.name) != Some(&sig);
+            let changed_pct = if !changed {
+                0.0
+            } else {
+                self.last_tiles
+                    .get(&mon.name)
+                    .map_or(1.0, |prev| tile_diff_ratio(prev, &curr_tiles))
+            };
             let roi_changed = focus_px.map(|(fx, fy)| {
                 let curr = fast_roi_hash(&raw, src_w, src_h, src_w * 4, false, fx, fy, mode.focus_radius);
                 prev_roi_hash.map(|p| p != curr).unwrap_or(changed)
@@ -467,11 +479,13 @@ mod imp {
                 }
                 encode_dur_ns = (mono_ns() - encode_start_ns).max(0);
                 self.last_sig.insert(mon.name.clone(), sig);
+                self.last_tiles.insert(mon.name.clone(), curr_tiles);
             }
             Ok(CaptureOutput {
                 path,
                 thumb_path,
                 changed,
+                changed_pct,
                 roi_changed,
                 taken_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 content_w: box_cfg.content_w,

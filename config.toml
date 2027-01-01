@@ -107,6 +107,9 @@ thumb_h = 288
 
 # Pre-warm Basalt media/KV cache when VAD detects speech start while idle.
 voice_prime = true
+voice_prime_grace_s = 2.5
+voice_prime_grace_diff = 0.35
+voice_prime_stale_diff = 0.05
 
 # Wayland cursor parking policy: "task" (keep cursor during task, restore on finish) | "action" (restore after every click).
 cursor_park = "action"
@@ -128,11 +131,21 @@ port = 8765
 show_reasoning = false
 
 [stt]
-# Active pluggable STT backend: "tinyasr" (native Rust + tinylid + EOU) | "gigaam" (CPU ONNX).
+# Active pluggable STT backend (registered in `src/adapters/stt/backends/`).
 backend = "tinyasr"
 
-# Trailing silence duration (ms) for fixed cutoff (or fallback when EOU is disabled).
-silence_ms = 480
+# When to dispatch speech to the agent:
+#   "committed" — only immutable worker commits (e.g. TinyASR Event::Commit) or voice_end (default)
+#   "final"     — always wait for complete utterance at voice_end
+#   "sentence"  — LCP stabilizer + .!? boundary (legacy GigaAM mode)
+#   "clause"    — aggressive mid-speech split on conjunctions ("и", "потом", "and", ...)
+stream_split = "committed"
+
+# Shared streaming VAD timings (ms).
+silence_ms = 320
+onset_ms = 64
+preroll_ms = 192
+chunk_ms = 64
 
 # Silero VAD speech probability threshold (0.0 .. 1.0).
 vad_threshold = 0.5
@@ -155,7 +168,7 @@ model_dir = "stt/models/tinyasr"
 # "auto" selects between `langs` using tinylid; or pin a single code like "ru" or "en".
 lang = "auto"
 langs = ["ru", "en"]
-lid_window_ms = 640
+lid_window_ms = 480
 lid_min_prob = 0.55
 
 # Inference tuning.
@@ -165,7 +178,7 @@ low_cpu = false
 
 # Neural end-of-turn detection (uses eou_head inside .tzf).
 eou = true
-eou_max_silence_ms = 1500
+eou_max_silence_ms = 850
 
 # Optional context-biasing phrases (e.g. ["Reddit", "Gemini", "Basalt", "Hyprland"]).
 hotwords = []

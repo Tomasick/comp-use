@@ -16,10 +16,10 @@ from engine.input_guard import BridgeInputGuard
 from engine.pacer import cancellable_sleep
 from engine.ports import DesktopPort, InferencePort
 
-PRIME_DEBOUNCE_MS = 80
+PRIME_DEBOUNCE_MS = 25
 PRIME_COOLDOWN_S = 1.0
 PRIME_MAX_AGE_S = 10.0
-PRIME_AWAIT_S = 1.5
+PRIME_AWAIT_S = 0.6
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +38,26 @@ class PrimeDeps:
     desktop: DesktopPort
     guard: BridgeInputGuard
     config: HarnessConfig
+
+
+def _check_primed_freshness(
+    primed: _PrimedFrame, probe: CapturedFrame, age_s: float, cfg: HarnessConfig
+) -> tuple[bool, str]:
+    prev_win, cur_win = primed.frame.window_sig, probe.window_sig
+    if prev_win is not None and cur_win is not None and cur_win != prev_win:
+        return False, "voice_prime_discarded:window"
+    if not probe.changed:
+        return True, "voice_prime_reused"
+    if probe.changed_pct is None:
+        return False, "voice_prime_discarded:changed"
+    limit = (
+        cfg.voice_prime_grace_diff
+        if age_s <= cfg.voice_prime_grace_s
+        else cfg.voice_prime_stale_diff
+    )
+    if probe.changed_pct <= limit:
+        return True, "voice_prime_reused"
+    return False, "voice_prime_discarded:diff"
 
 
 class VoiceScreenPrimer:
@@ -163,9 +183,10 @@ class VoiceScreenPrimer:
         primed, self._primed = self._primed, None
         if primed is None or primed.history_version != self._deps.history.version:
             return None
-        if self._clock_s() - primed.primed_at_s > PRIME_MAX_AGE_S:
+        age_s = max(0.0, self._clock_s() - primed.primed_at_s)
+        if age_s > PRIME_MAX_AGE_S:
             return None
         probe = await self._deps.guard.run(self._deps.desktop.capture, probe_only=True)
-        if probe.changed:
-            return None
-        return primed.frame
+        ok, event = _check_primed_freshness(primed, probe, age_s, self._deps.config)
+        self._emit(event)
+        return primed.frame if ok else None

@@ -57,8 +57,9 @@ mod imp {
         SetProcessDpiAwarenessContext,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
-        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowTextW,
+        GetWindowThreadProcessId, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
     };
 
     pub fn enable_dpi_awareness() {
@@ -187,10 +188,44 @@ mod imp {
             }
         }
     }
+
+    pub fn active_window_sig() -> Option<String> {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return None;
+            }
+            let mut buf = [0u16; 512];
+            let len = GetWindowTextW(hwnd, &mut buf);
+            let title = if len > 0 {
+                OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned()
+            } else {
+                String::new()
+            };
+            super::format_window_sig(hwnd.0 as usize, active_window_exe().as_deref(), &title)
+        }
+    }
+}
+
+pub fn format_window_sig(hwnd: usize, exe: Option<&str>, title: &str) -> Option<String> {
+    let clean_title = title.trim();
+    let clean_exe = exe.map(str::trim).filter(|s| !s.is_empty());
+    if hwnd == 0 && clean_exe.is_none() && clean_title.is_empty() {
+        return None;
+    }
+    let owner = clean_exe
+        .and_then(|p| p.rsplit(['\\', '/']).next())
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| format!("hwnd:{hwnd:x}"));
+    Some(format!("{owner}|{clean_title}"))
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{active_window_exe, cursor_pos, enable_dpi_awareness, list_monitors, virtual_desktop_rect};
+pub use imp::{
+    active_window_exe, active_window_sig, cursor_pos, enable_dpi_awareness, list_monitors,
+    virtual_desktop_rect,
+};
 
 #[cfg(test)]
 mod tests {
@@ -204,5 +239,22 @@ mod tests {
         assert!(is_terminal_exe("wezterm-gui.exe"));
         assert!(!is_terminal_exe(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
         assert!(!is_terminal_exe("notepad.exe"));
+    }
+
+    #[test]
+    fn format_window_sig_handles_exe_hwnd_fallback_and_empty() {
+        assert_eq!(
+            format_window_sig(
+                0x1a,
+                Some(r"C:\Program Files\Google\Chrome\chrome.exe"),
+                "YouTube - Chrome"
+            ),
+            Some("chrome.exe|YouTube - Chrome".into())
+        );
+        assert_eq!(
+            format_window_sig(0x2b, None, "Settings"),
+            Some("hwnd:2b|Settings".into())
+        );
+        assert_eq!(format_window_sig(0, None, "  "), None);
     }
 }

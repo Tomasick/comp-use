@@ -21,6 +21,9 @@ class _FakeDesktop:
         self.box = LetterboxSpec(1536, 864, 1536, 864, 0, 0, scale=0.8)
         self.probe_changed = False
         self.capture_changed = True
+        self.probe_changed_pct: float | None = None
+        self.capture_window_sig: str | None = None
+        self.probe_window_sig: str | None = None
         self.calls: list[bool] = []
 
     def refresh_monitors(self) -> tuple[MonitorGeometry, LetterboxSpec]:
@@ -39,7 +42,18 @@ class _FakeDesktop:
         self.calls.append(probe_only)
         changed = self.probe_changed if probe_only else self.capture_changed
         path = "shm/frame_000001.bmp" if (changed and not probe_only) else None
-        return CapturedFrame(path, changed, 3.0, (500, 500), self.mon, self.box)
+        pct = self.probe_changed_pct if probe_only else None
+        wsig = self.probe_window_sig if probe_only else self.capture_window_sig
+        return CapturedFrame(
+            path,
+            changed,
+            3.0,
+            (500, 500),
+            self.mon,
+            self.box,
+            changed_pct=pct,
+            window_sig=wsig,
+        )
 
     def execute(self, step: RilStep, *, typing_delay_ms: int = 0) -> ExecResult:
         del step, typing_delay_ms
@@ -163,3 +177,39 @@ class VoicePrimeTests(unittest.IsolatedAsyncioTestCase):
         assert reused is not None
         self.assertEqual(reused.path, "shm/frame_000001.bmp")
         self.assertIn("voice_prime_ready", events)
+
+    async def test_smart_tile_and_window_reuse_thresholds(self) -> None:
+        clock = [10.0]
+        desktop, inf, events = _FakeDesktop(), _FakeInference(), []
+        cfg = HarnessConfig(
+            voice_prime=True,
+            effort="low",
+            voice_prime_grace_s=2.5,
+            voice_prime_grace_diff=0.35,
+            voice_prime_stale_diff=0.05,
+        )
+        primer = VoiceScreenPrimer(
+            PrimeDeps(ConversationHistory("sys"), inf, desktop, BridgeInputGuard(desktop), cfg),
+            clock_s=lambda: clock[0],
+            on_event=events.append,
+        )
+        desktop.capture_window_sig = "chrome|YouTube"
+        desktop.probe_changed = True
+        cases = (
+            (10.0, 1.2, "chrome|YouTube", 0.20, True, "voice_prime_reused"),
+            (20.0, 1.0, "chrome|YouTube", 0.65, False, "voice_prime_discarded:diff"),
+            (30.0, 0.5, "chrome|GitHub", 0.02, False, "voice_prime_discarded:window"),
+            (40.0, 4.0, "chrome|YouTube", 0.15, False, "voice_prime_discarded:diff"),
+            (50.0, 4.0, "chrome|YouTube", 0.02, True, "voice_prime_reused"),
+        )
+        for base_t, age_s, probe_win, pct, expect_reused, expected_event in cases:
+            clock[0] = base_t
+            events.clear()
+            primer.on_voice_active(True, task_active=False, need_full=True)
+            await asyncio.sleep(0.08)
+            clock[0] = base_t + age_s
+            desktop.probe_window_sig = probe_win
+            desktop.probe_changed_pct = pct
+            reused = await primer.take_primed_frame()
+            self.assertEqual(reused is not None, expect_reused, msg=str((age_s, probe_win, pct)))
+            self.assertIn(expected_event, events)

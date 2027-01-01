@@ -18,6 +18,9 @@ from adapters.stt import (
     register_stt_backend,
 )
 from adapters.stt_router import STTRouter
+from adapters.stt_text import Stabilizer
+from app.voice import VoiceController
+from engine.ports import SessionResult
 
 
 class SttPluginArchitectureTest(unittest.TestCase):
@@ -109,6 +112,134 @@ class SttPluginArchitectureTest(unittest.TestCase):
         self.assertEqual(worker.backend_name, "mock-plugin")
         with self.assertRaises(ValueError):
             create_stt_worker("does-not-exist", SttCommonConfig(), None)
+
+    def test_stabilizer_fast_commits_worker_stable_prefix(self) -> None:
+        stab = Stabilizer()
+        delta = stab.feed_partial("открой Reddit сейчас", stable="открой Reddit")
+        self.assertEqual(delta, "открой Reddit")
+        self.assertEqual(stab.flush("открой Reddit сейчас"), "сейчас")
+
+    def test_conjunction_clause_dispatches_parallel_mid_utterance(self) -> None:
+        chunks: list[tuple[str, bool]] = []
+        router = STTRouter()
+        router.configure_streaming(
+            on_stream_chunk=lambda t, fin: chunks.append((t, fin)), stream_split="clause"
+        )
+        router.handle({"type": "partial", "raw": "перейди на YouTube", "e2e": "перейди на YouTube"})
+        router.handle(
+            {"type": "partial", "raw": "перейди на YouTube и", "e2e": "перейди на YouTube и"}
+        )
+        self.assertEqual(chunks, [("перейди на YouTube", False)])
+        router.handle(
+            {
+                "type": "partial",
+                "raw": "перейди на YouTube и зайди на канал",
+                "e2e": "перейди на YouTube и зайди на канал",
+            }
+        )
+        router.handle(
+            {
+                "type": "voice_end",
+                "raw": "перейди на YouTube и зайди на канал",
+                "e2e": "перейди на YouTube и зайди на канал",
+            }
+        )
+        self.assertEqual(chunks, [("перейди на YouTube", False), ("и зайди на канал", True)])
+
+        short_chunks: list[tuple[str, bool]] = []
+        short_router = STTRouter()
+        short_router.configure_streaming(
+            on_stream_chunk=lambda t, fin: short_chunks.append((t, fin)), stream_split="clause"
+        )
+        short_router.handle({"type": "partial", "raw": "скопируй и", "e2e": "скопируй и"})
+        short_router.handle(
+            {"type": "partial", "raw": "скопируй и вставь", "e2e": "скопируй и вставь"}
+        )
+        self.assertEqual(short_chunks, [])
+
+    def test_committed_mode_ignores_mutable_partials_and_final_waits(self) -> None:
+        committed_chunks: list[tuple[str, bool]] = []
+        r = STTRouter()
+        r.configure_streaming(
+            on_stream_chunk=lambda t, fin: committed_chunks.append((t, fin)),
+            stream_split="committed",
+        )
+        r.handle({"type": "partial", "raw": "Переведи наверх.", "e2e": "Переведи наверх."})
+        r.handle({"type": "partial", "raw": "Переведи на русский.", "e2e": "Переведи на русский."})
+        self.assertEqual(committed_chunks, [])
+        r.handle(
+            {
+                "type": "voice_end",
+                "raw": "Переведи на русский язык.",
+                "e2e": "Переведи на русский язык.",
+            }
+        )
+        self.assertEqual(committed_chunks, [("Переведи на русский язык.", True)])
+
+        final_chunks: list[tuple[str, bool]] = []
+        rf = STTRouter()
+        rf.configure_streaming(
+            on_stream_chunk=lambda t, fin: final_chunks.append((t, fin)), stream_split="final"
+        )
+        rf.handle(
+            {
+                "type": "partial",
+                "raw": "Переведи наверх.",
+                "e2e": "Переведи наверх.",
+                "stable": "Переведи наверх.",
+            }
+        )
+        self.assertEqual(final_chunks, [])
+        rf.handle({"type": "voice_end", "raw": "Переведи наверх.", "e2e": "Переведи наверх."})
+        self.assertEqual(final_chunks, [("Переведи наверх.", True)])
+
+
+class VoiceParallelDispatchTest(unittest.IsolatedAsyncioTestCase):
+    async def test_controller_starts_first_clause_and_injects_continuation(self) -> None:
+        import asyncio
+
+        started = asyncio.Event()
+        gate = asyncio.Event()
+
+        class _FakeSession:
+            def __init__(self) -> None:
+                self.tasks: list[str] = []
+                self.injected: list[str] = []
+                self.interrupts: list[str] = []
+
+            def interrupt(self, reason: str = "interrupted") -> None:
+                self.interrupts.append(reason)
+
+            def reset(self) -> None:
+                return None
+
+            def inject_speech(self, text: str) -> None:
+                self.injected.append(text)
+
+            def drain_queued_speech(self) -> str:
+                return ""
+
+            async def run_task(
+                self, task: str, *, timeout_s: float = 300.0, max_turns: int = 100
+            ) -> SessionResult:
+                del timeout_s, max_turns
+                self.tasks.append(task)
+                started.set()
+                await gate.wait()
+                return SessionResult("done", "ok", ())
+
+        fake = _FakeSession()
+        ctrl = VoiceController(fake, asyncio.get_running_loop())
+        ctrl.on_stream_chunk("перейди на YouTube", False)
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        ctrl.on_stream_chunk("и зайди на канал", True)
+        await asyncio.sleep(0)
+        gate.set()
+        await ctrl.wait_idle()
+
+        self.assertEqual(fake.tasks, ["перейди на YouTube"])
+        self.assertEqual(fake.injected, ["и зайди на канал"])
+        self.assertEqual(fake.interrupts, [])
 
 
 if __name__ == "__main__":

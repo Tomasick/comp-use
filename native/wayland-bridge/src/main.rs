@@ -414,6 +414,8 @@ fn handle_request(
                     "path": out.path,
                     "thumb_path": out.thumb_path,
                     "changed": out.changed,
+                    "changed_pct": out.changed_pct,
+                    "window_sig": hyprland::active_window_sig(),
                     "roi_changed": out.roi_changed,
                     "taken_ms": out.taken_ms,
                     "content_w": out.content_w,

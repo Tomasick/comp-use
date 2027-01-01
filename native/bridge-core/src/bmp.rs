@@ -122,6 +122,56 @@ pub fn resize_mode_name(src_w: u32, src_h: u32, box_cfg: LetterboxParams) -> &'s
     }
 }
 
+/// 16x9 tile grid used to measure localized screen change ratio (`changed_pct`).
+pub const TILE_COLS: usize = 16;
+pub const TILE_ROWS: usize = 9;
+pub const TILE_COUNT: usize = TILE_COLS * TILE_ROWS;
+
+/// Per-tile 64-bit FNV-1a hashes over `[skip_top, src_h - skip_bottom)` sampled every 4th pixel.
+pub fn fast_tile_hashes(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride: u32,
+    y_invert: bool,
+    skip_top: u32,
+    skip_bottom: u32,
+) -> [u64; TILE_COUNT] {
+    let mut tiles = [0xcbf2_9ce4_8422_2325u64; TILE_COUNT];
+    let row_end = src_h.saturating_sub(skip_bottom);
+    let row_start = skip_top.min(row_end);
+    if src_w == 0 || row_end <= row_start {
+        return tiles;
+    }
+    let active_h = (row_end - row_start) as usize;
+    let w = src_w as usize;
+    let stride = src_stride as usize;
+    for y in row_start..row_end {
+        let ty = (((y - row_start) as usize) * TILE_ROWS) / active_h;
+        let raw_y = if y_invert { (src_h - 1 - y) as usize } else { y as usize };
+        let row_off = raw_y * stride;
+        let mut px_x = 0usize;
+        while px_x < w {
+            let off = row_off + px_x * 4;
+            if off + 4 <= src.len() {
+                let tx = (px_x * TILE_COLS) / w;
+                let idx = ty * TILE_COLS + tx;
+                let px = u32::from_le_bytes([src[off], src[off + 1], src[off + 2], 0]);
+                tiles[idx] ^= px as u64;
+                tiles[idx] = tiles[idx].wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            px_x += 4;
+        }
+    }
+    tiles
+}
+
+/// Fraction of tiles (`0.0 ..= 1.0`) whose hash changed between `prev` and `curr`.
+pub fn tile_diff_ratio(prev: &[u64; TILE_COUNT], curr: &[u64; TILE_COUNT]) -> f32 {
+    let diff = prev.iter().zip(curr.iter()).filter(|(a, b)| a != b).count();
+    diff as f32 / TILE_COUNT as f32
+}
+
 /// 64-bit FNV-1a hash over rows in `[skip_top, src_h - skip_bottom)` sampled every 4th pixel.
 pub fn fast_frame_hash_region(
     src: &[u8],
@@ -461,5 +511,34 @@ mod tests {
         let h = i32::from_le_bytes(out[22..26].try_into().unwrap());
         assert_eq!((w, h), (512, 288));
         assert_eq!(out.len(), BMP_HEADER_LEN + 512 * 3 * 288);
+    }
+
+    #[test]
+    fn fast_tile_hashes_measures_localized_change_and_insets() {
+        let (w, h) = (64u32, 36u32);
+        let stride = w * 4;
+        let src = vec![0x10u8; (h * stride) as usize];
+        let base = fast_tile_hashes(&src, w, h, stride, false, 0, 0);
+        assert_eq!(tile_diff_ratio(&base, &base), 0.0);
+
+        let mut one = src.clone();
+        one[0] = 0x99;
+        let t_one = fast_tile_hashes(&one, w, h, stride, false, 0, 0);
+        let expected = 1.0 / TILE_COUNT as f32;
+        assert!((tile_diff_ratio(&base, &t_one) - expected).abs() < 1e-6);
+
+        let base_skip = fast_tile_hashes(&src, w, h, stride, false, 4, 0);
+        let t_skip = fast_tile_hashes(&one, w, h, stride, false, 4, 0);
+        assert_eq!(tile_diff_ratio(&base_skip, &t_skip), 0.0);
+
+        let all = vec![0x77u8; (h * stride) as usize];
+        let t_all = fast_tile_hashes(&all, w, h, stride, false, 0, 0);
+        assert_eq!(tile_diff_ratio(&base, &t_all), 1.0);
+
+        let mut inv = src.clone();
+        inv[((h - 1) * stride) as usize] = 0x99;
+        let inv_base = fast_tile_hashes(&src, w, h, stride, true, 0, 0);
+        let inv_one = fast_tile_hashes(&inv, w, h, stride, true, 0, 0);
+        assert!((tile_diff_ratio(&inv_base, &inv_one) - expected).abs() < 1e-6);
     }
 }

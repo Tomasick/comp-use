@@ -6,7 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from adapters.stt import available_stt_backends
+from adapters.stt import all_stt_plugins, available_stt_backends
+from adapters.stt_text import VALID_STREAM_SPLITS
 from app.config import AppConfig, load_app_config
 from core.types import HarnessConfig
 
@@ -47,7 +48,13 @@ def _add_session_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     )
     parser.add_argument("--cursor-park", default=cfg.cursor_park, choices=["task", "action"])
     parser.add_argument("--windows-click", default=cfg.windows_click_mode, choices=["mouse", "pen"])
-    parser.set_defaults(thumb_w=cfg.thumb_w, thumb_h=cfg.thumb_h)
+    parser.set_defaults(
+        thumb_w=cfg.thumb_w,
+        thumb_h=cfg.thumb_h,
+        voice_prime_grace_s=cfg.voice_prime_grace_s,
+        voice_prime_grace_diff=cfg.voice_prime_grace_diff,
+        voice_prime_stale_diff=cfg.voice_prime_stale_diff,
+    )
     parser.add_argument("--timeout", type=float, default=cfg.timeout_s)
     parser.add_argument("--max-turns", type=int, default=cfg.max_turns)
 
@@ -85,34 +92,26 @@ def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
 
 
 def _add_voice_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
-    ta, ga = cfg.tinyasr, cfg.gigaam
     parser.add_argument("--stt-backend", choices=available_stt_backends(), default=cfg.stt_backend)
-    parser.add_argument("--stt-bin", type=Path, default=ta.worker_bin)
-    parser.add_argument("--stt-tinyasr-model-dir", type=Path, default=ta.model_dir)
-    parser.add_argument("--stt-lang", default=ta.lang)
-    parser.add_argument("--stt-langs", default=",".join(ta.langs))
-    parser.add_argument("--stt-threads", type=int, default=ta.threads)
-    parser.add_argument("--stt-beam", type=int, default=ta.beam)
-    parser.add_argument("--stt-no-eou", dest="stt_eou", action="store_false", default=ta.eou)
-    parser.add_argument("--stt-low-cpu", action="store_true", default=ta.low_cpu)
-    parser.add_argument("--stt-python", type=Path, default=ga.python_bin)
-    parser.add_argument("--stt-script", type=Path, default=ga.script_path)
-    parser.add_argument("--stt-model-dir", type=Path, default=ga.model_dir)
-    parser.add_argument("--future-ms", type=int, default=ga.future_ms)
+    parser.add_argument(
+        "--stt-stream-split",
+        choices=sorted(VALID_STREAM_SPLITS),
+        default=cfg.stt_stream_split,
+    )
     parser.add_argument("--silence-ms", type=int, default=cfg.silence_ms)
+    parser.add_argument("--onset-ms", type=int, default=cfg.onset_ms)
+    parser.add_argument("--preroll-ms", type=int, default=cfg.preroll_ms)
+    parser.add_argument("--chunk-ms", type=int, default=cfg.chunk_ms)
     parser.add_argument("--vad-threshold", type=float, default=cfg.vad_threshold)
     parser.add_argument("--audio", type=Path, default=None)
     parser.add_argument("--mic-device", default=cfg.mic_device)
     parser.add_argument("--dry-run", action="store_true")
+    for plugin in all_stt_plugins():
+        plugin.register_cli_args(parser, cfg.stt_options[plugin.name])
     parser.set_defaults(
         stt_stop_words=cfg.stt_stop_words,
         stt_correction_words=cfg.stt_correction_words,
-        stt_lid_model=ta.lid_model,
-        stt_lid_window_ms=ta.lid_window_ms,
-        stt_lid_min_prob=ta.lid_min_prob,
-        stt_eou_max_silence_ms=ta.eou_max_silence_ms,
-        stt_hotwords=ta.hotwords,
-        stt_context_score=ta.context_score,
+        stt_base_options=cfg.stt_options,
     )
 
 
@@ -177,6 +176,9 @@ def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
         thumb_w=0 if args.no_thumbs else args.thumb_w,
         thumb_h=0 if args.no_thumbs else args.thumb_h,
         voice_prime=args.voice_prime,
+        voice_prime_grace_s=args.voice_prime_grace_s,
+        voice_prime_grace_diff=args.voice_prime_grace_diff,
+        voice_prime_stale_diff=args.voice_prime_stale_diff,
         cursor_park=args.cursor_park,
         windows_click_mode=args.windows_click,
     )
