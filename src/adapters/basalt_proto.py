@@ -36,6 +36,37 @@ class BasaltRequestOptions:
 
 
 @dataclass(frozen=True, slots=True)
+class PreencodedMedia:
+    """Result of eager `POST /v1/vision/encode` pre-encoding into Basalt's `MediaCache`."""
+
+    media_handle: str
+    tokens: int
+    encode_ms: float | None = None
+    fit: tuple[int, int] | None = None
+
+
+def parse_preencode_response(data: Any) -> PreencodedMedia | None:
+    """Validate and decode a JSON response from Basalt `POST /v1/vision/encode`."""
+    if not isinstance(data, dict):
+        return None
+    handle = data.get("media_handle")
+    tokens = opt_int(data.get("tokens"))
+    if not isinstance(handle, str) or not handle.strip() or tokens is None or tokens <= 0:
+        return None
+    raw_ms = data.get("encode_ms")
+    encode_ms = (
+        float(raw_ms) if isinstance(raw_ms, (int, float)) and not isinstance(raw_ms, bool) else None
+    )
+    raw_fit = data.get("fit")
+    fit: tuple[int, int] | None = None
+    if isinstance(raw_fit, (list, tuple)) and len(raw_fit) == 2:
+        fw, fh = opt_int(raw_fit[0]), opt_int(raw_fit[1])
+        if fw is not None and fh is not None and fw > 0 and fh > 0:
+            fit = (fw, fh)
+    return PreencodedMedia(media_handle=handle.strip(), tokens=tokens, encode_ms=encode_ms, fit=fit)
+
+
+@dataclass(frozen=True, slots=True)
 class BasaltDelta:
     """One streamed increment or usage summary from Basalt's OpenAI SSE stream."""
 

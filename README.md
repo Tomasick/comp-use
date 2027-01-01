@@ -50,7 +50,7 @@ Additional third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD
 
 | Component | Spec |
 | --- | --- |
-| **VLM** | `Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt` (served by Basalt, `kv: nvfp4`, `max-context: 65536`, `media-cache: true`) |
+| **VLM** | `Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt` (served by Basalt, `kv: nvfp4`, `max-context: 32768`, `media-cache: true`) |
 | **GPU** | NVIDIA GeForce RTX 5070 (12 GB VRAM) |
 | **CPU** | AMD Ryzen 5 7500F (12 threads) |
 | **RAM** | 32 GB (`30.95 GiB`) |
@@ -64,7 +64,7 @@ Additional third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD
 #### Common (Linux & Windows)
 - **Python 3.12+**
 - **Rust** (`rustup` / `cargo`) — builds `bridge-core`, platform bridge (`wayland-bridge` or `windows-bridge`), `tinyasr-worker`, and `comp-use-hud`.
-- External **[Basalt](https://github.com/jesdga95/basalt)** installation + **Qwen4** `.basalt` weights.
+- External **[Basalt](https://github.com/jesdga95/basalt)** installation + **Qwen4** `.basalt` weights — works with stock Basalt (`"vision": "dynamic"`) and with our CUA-focused **Basalt fork** (`cua/fast-vision` branch: `--vision resident`, `--vision-max-tokens`, zero-disk `/dev/shm` & `shm://` `ENCM`, fused CUDA preprocess/patchify + `--vision-unsharp`, and async `POST /v1/vision/encode` pre-encoding auto-detected via `[basalt].preencode = true`).
 - *(Optional, voice mode)* **TinyASR** weights (`en-ru-uk.tzf`, `silero_vad.onnx`, optional `tinylid.bin`) in `stt/models/tinyasr/`.
 - *(Optional, streaming semantic splitter/goal router)* `model_int8.onnx` + `tokenizer.json` in `stt/models/semantic-router/` (or train locally via `stt/train/train_router.py`; auto-falls back to `committed` mode if absent).
 - *(Optional, legacy STT)* **GigaAM-v4** ONNX weights in `stt/models/gigaam-v4-320ms/` (installed only with `--with-gigaam` / `-WithGigaam`).
@@ -109,7 +109,8 @@ cd comp-use
 > **Configuration:** Point `[basalt].dir` / `[basalt].config` (or `[basalt].url`) in [config.toml](config.toml) to your Basalt setup.
 > To keep personal machine paths out of git, put only the keys you want to override into a gitignored `config.local.toml` — it is **deep-merged** on top of `config.toml` automatically by both `./start.sh` and `.\start.ps1` (override with `--config <path>`).
 > On Windows, if `basalt.exe` needs extra DLL directories on `PATH`, add them to `[basalt].extra_path = [...]`.
-> Optionally, add `"expert-profile-save": "/path/to/qwen4-cua.prof"` to your `basalt_config.json` (ensure the parent directory exists) to persist Basalt's MoE expert-cache profile across restarts.
+> Basalt's MoE expert-cache profile is persisted by default via `"expert-profile-save": "../.cache/qwen4-cua.prof"` in `basalt/basalt_config.json` (the `.cache/` parent directory is auto-created on launch).
+> When using the CUA **Basalt fork** (`cua/fast-vision`), set `"vision": "resident"`, `"vision-max-tokens": 1024` (or `1536` for `1536×864`), and optional `"vision-unsharp": 0.25` in `basalt_config.json` to keep ViT permanently in VRAM without expert-cache evictions.
 > For voice mode, place `en-ru-uk.tzf`, `silero_vad.onnx`, and optional `tinylid.bin` in `stt/models/tinyasr/` (configurable via `[stt.tinyasr].model_dir`).
 > If you opt in to the legacy GigaAM-v4 backend (`--with-gigaam` / `-WithGigaam`), set `backend = "gigaam"` under `[stt]` and place weights in `stt/models/gigaam-v4-320ms/`.
 

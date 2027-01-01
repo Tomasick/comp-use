@@ -15,9 +15,11 @@ from adapters.basalt_proto import (
     BasaltDelta,
     BasaltError,
     BasaltRequestOptions,
+    PreencodedMedia,
     build_chat_payload,
     event_to_delta,
     opt_int,
+    parse_preencode_response,
     parse_sse_line,
 )
 from core.trace import TurnTrace, mono_ns
@@ -48,6 +50,7 @@ class BasaltClient:
         self._http = session
         self._owns_http = session is None
         self._think_close_token_id: int | None = None
+        self._supports_preencode: bool = True
 
     @property
     def think_close_token_id(self) -> int | None:
@@ -142,6 +145,35 @@ class BasaltClient:
             self._think_close_token_id = int(tokens[0])
             return self._think_close_token_id
         return None
+
+    async def preencode_image(
+        self,
+        image_path: str,
+        *,
+        cancel_event: asyncio.Event | None = None,
+        timeout_s: float = 10.0,
+    ) -> PreencodedMedia | None:
+        """Best-effort eager `POST /v1/vision/encode` call to warm Basalt's `MediaCache`."""
+        if not self._supports_preencode or not image_path:
+            return None
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        http = self._require_http()
+        try:
+            async with http.post(
+                f"{self.base_url}/v1/vision/encode",
+                json={"model": self.model, "url": image_path},
+                headers=self.session_headers(),
+                timeout=aiohttp.ClientTimeout(total=timeout_s),
+            ) as resp:
+                if resp.status in (404, 405, 501):
+                    self._supports_preencode = False
+                    return None
+                if resp.status != 200:
+                    return None
+                return parse_preencode_response(await resp.json())
+        except (aiohttp.ClientError, TimeoutError, ValueError, OSError):
+            return None
 
     async def clear_cache(self) -> None:
         """Ask Basalt to drop cached KV/conversation state."""

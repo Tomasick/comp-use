@@ -74,8 +74,9 @@ Run the OS-matching installer from the repository root:
      - **Windows CUDA DLLs:** if `basalt.exe` fails to load CUDA 13 DLLs during auto-start, add those DLL directories to `[basalt].extra_path = [...]`.
    - **`basalt/basalt_config.json`:**
      - Update `"model"` to the actual `.basalt` weights path.
-     - Preserve these required keys: `"vision": "dynamic"`, `"media-cache": true`, `"grammar": true`, `"gbnf-grammar": "on"`.
-     - Optional: add `"expert-profile-save"` (ensure its parent directory exists) to persist MoE expert-cache profile across restarts.
+     - Preserve these required keys: `"media-cache": true`, `"grammar": true`, `"gbnf-grammar": "on"`, and `"vision": "dynamic"` (stock Basalt) or `"vision": "resident"` + `"vision-max-tokens"` / optional `"vision-unsharp"` (CUA Basalt fork `cua/fast-vision`).
+     - In `config.toml`, keep `[basalt].preencode = true` (auto-falls back cleanly on stock Basalt).
+     - Enabled by default: `"expert-profile-save": "../.cache/qwen4-cua.prof"` persists and updates the MoE expert-cache profile across restarts (`.cache/` is auto-created by the launcher).
 
 **Completion criterion:** `config.toml` and `basalt/basalt_config.json` reference verified existing paths (or a live `[basalt].url` returning `"loaded": true`).
 

@@ -236,4 +236,5 @@ def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
         cursor_park=args.cursor_park,
         windows_click_mode=args.windows_click,
         tts_spoken_style=bool(tts_cfg.enabled and tts_cfg.prompt_hint),
+        preencode=bool(getattr(args, "preencode", True)),
     )

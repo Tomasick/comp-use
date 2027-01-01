@@ -46,7 +46,7 @@ KV-cache hit: 84.4% (317,183 / 375,795 токенов)
 
 | Компонент | Конфигурация |
 | --- | --- |
-| **VLM** | `Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt` (через Basalt, `kv: nvfp4`, `max-context: 65536`, `media-cache: true`) |
+| **VLM** | `Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt` (через Basalt, `kv: nvfp4`, `max-context: 32768`, `media-cache: true`) |
 | **GPU** | NVIDIA GeForce RTX 5070 (12 GB VRAM) |
 | **CPU** | AMD Ryzen 5 7500F (12 потоков) |
 | **RAM** | 32 GB (`30.95 GiB`) |
@@ -60,7 +60,7 @@ KV-cache hit: 84.4% (317,183 / 375,795 токенов)
 #### Общие (Linux и Windows)
 - **Python 3.12+**
 - **Rust** (`rustup` / `cargo`) — для сборки `bridge-core`, платформенного моста (`wayland-bridge` или `windows-bridge`), `tinyasr-worker` и `comp-use-hud`.
-- Внешний **[Basalt](https://github.com/jesdga95/basalt)** + веса **Qwen4** (`.basalt`).
+- Внешний **[Basalt](https://github.com/jesdga95/basalt)** + веса **Qwen4** (`.basalt`) — работает как со стоковым Basalt (`"vision": "dynamic"`), так и с нашим CUA-**форком Basalt** (ветка `cua/fast-vision`: `--vision resident`, `--vision-max-tokens`, zero-disk `/dev/shm` и `shm://` через `ENCM`, fused CUDA-препроцессинг/patchify + `--vision-unsharp`, и асинхронный пре-энкодинг `POST /v1/vision/encode` с авто-детектом через `[basalt].preencode = true`).
 - *(Опционально, голосовой режим)* веса **TinyASR** (`en-ru-uk.tzf`, `silero_vad.onnx`, опционально `tinylid.bin`) в `stt/models/tinyasr/`.
 - *(Опционально, потоковая семантическая нарезка и роутинг целей)* `model_int8.onnx` + `tokenizer.json` в `stt/models/semantic-router/` (или обучение локально через `stt/train/train_router.py`; без весов автоматически откатывается в `committed`).
 - *(Опционально, легаси STT)* ONNX-веса **GigaAM-v4** в `stt/models/gigaam-v4-320ms/` (ставится только с `--with-gigaam` / `-WithGigaam`).
@@ -103,7 +103,8 @@ cd comp-use
 > **Настройка:** укажи пути `[basalt].dir` / `[basalt].config` (или `[basalt].url`) в [config.toml](config.toml).
 > Чтобы не тащить локальные пути в git, вынеси только нужные переопределения в `config.local.toml` (он в `.gitignore`) — `./start.sh` и `.\start.ps1` делают **deep-merge** поверх `config.toml` автоматически (переопределяется через `--config <path>`).
 > На Windows при необходимости укажи директории с CUDA 13 DLL в `[basalt].extra_path = [...]`.
-> Для сохранения профиля MoE expert-cache между перезапусками Basalt добавь `"expert-profile-save": "/path/to/qwen4-cua.prof"` в свой `basalt_config.json` (убедившись, что родительская папка существует).
+> Профиль MoE expert-cache по умолчанию сохраняется между перезапусками Basalt через `"expert-profile-save": "../.cache/qwen4-cua.prof"` в `basalt/basalt_config.json` (папка `.cache/` создаётся автоматически при запуске).
+> При использовании CUA-**форка Basalt** (`cua/fast-vision`) укажи в `basalt_config.json` `"vision": "resident"`, `"vision-max-tokens": 1024` (или `1536` для `1536×864`) и опционально `"vision-unsharp": 0.25`, чтобы держать ViT постоянно в VRAM без выселения слотов экспертов.
 > Для голосового режима положи `en-ru-uk.tzf`, `silero_vad.onnx` и опционально `tinylid.bin` в `stt/models/tinyasr/` (меняется через `[stt.tinyasr].model_dir`).
 > Если включаешь легаси-бэкенд GigaAM-v4 (`--with-gigaam` / `-WithGigaam`), выставь `backend = "gigaam"` в `[stt]` и положи веса в `stt/models/gigaam-v4-320ms/`.
 

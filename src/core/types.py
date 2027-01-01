@@ -156,3 +156,4 @@ class HarnessConfig:
     cursor_park: str = "direct"
     windows_click_mode: str = "mouse"
     tts_spoken_style: bool = False
+    preencode: bool = True

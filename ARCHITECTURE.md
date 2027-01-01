@@ -90,8 +90,8 @@ flowchart LR
 ### Слой 1 — `src/adapters/`
 | Файл | Назначение |
 | --- | --- |
-| `basalt_proto.py` | `BasaltError`, `BasaltRequestOptions`, `BasaltDelta`, `parse_sse_line()`, `build_chat_payload()`, `event_to_delta()` |
-| `basalt.py` | Прямой async HTTP/1.1 keep-alive + SSE клиент к Basalt (`BasaltClient`) |
+| `basalt_proto.py` | `BasaltError`, `BasaltRequestOptions`, `BasaltDelta`, `PreencodedMedia`, `parse_preencode_response()`, `parse_sse_line()`, `build_chat_payload()`, `event_to_delta()` |
+| `basalt.py` | Прямой async HTTP/1.1 keep-alive + SSE клиент к Basalt (`BasaltClient`, вкл. `preencode_image()` для `POST /v1/vision/encode`) |
 | `basalt_log.py` | Read-only tailer `engine.log` (`BasaltEngineLogTailer`) и `TCP_NODELAY` |
 | `desktop/` | Кроссплатформенный адаптер десктоп-моста (`types.py`, `transport.py`, `unix_client.py`, `tcp_client.py`, `adapter.py`, `factory.py`) |
 | `audio/` | Источники микрофона: `parec`/`ffmpeg` (`subprocess_source.py`) и Windows WASAPI (`windows_wasapi.py`) |
@@ -110,6 +110,7 @@ flowchart LR
 | `history_compact.py` | Чистая 3-уровневая компакция (`full -> thumb 512x288 (144 tok) -> collapsed`), чистка `<think>` и эвикция |
 | `history.py` | `ConversationHistory` (append-only префикс, 3-ступенчатый эпохальный компакт с гистерезисом) |
 | `voice_prime.py` | `VoiceScreenPrimer` — спекулятивный захват и прогрев `media-cache`/KV (`max_tokens=1`) на `VAD speech_start` в idle |
+| `preencode.py` | `FramePreencoder`, `SettleRequest`, `settle_next_frame()`, `build_session_helpers()` — фоновый пре-энкодинг кадров через `POST /v1/vision/encode` |
 | `reasoning.py` | `BASALT_WRAP_UP`, `strip_wrap_up()`, Cyrillic-aware `estimate_tokens()`, `compress_reasoning()`, `prepare_turn_reasoning()` (отбрасывает обрезанный по бюджету `BASALT_WRAP_UP` при коммите) |
 | `ports.py` | `DesktopPort`, `InferencePort`, `SessionHooks`, `TurnMetrics`, `TurnArtifactContext`, `TaskAccumulator`, `StreamState` |
 | `input_guard.py` | `BridgeInputGuard` — безопасный `release_all()` при interrupt, `timeout`, `max_turns` |
@@ -174,7 +175,12 @@ flowchart LR
 
 ### 1. Захват экрана без JPEG и base64
 - Basalt в `basalt/serve/engine/vision.py` пропускает несжатый 24-bit BMP (`b"BM"`) без Pillow/перекодировки и на `127.0.0.1` читает локальные пути напрямую.
-- `wayland-bridge` снимает кадр через `wlr-screencopy` в переиспользуемый `wl_shm`-буфер (~15–20 мс на `2560×1440`), сравнивает 64-битный хэш (при неизменном экране возвращает `changed: false` без записи BMP) и пишет готовый чистый `1536×864` BMP в кольцевой буфер `/dev/shm/comp-use-bridge-<pid>/`.
+- `wayland-bridge` снимает кадр через `wlr-screencopy` в переиспользуемый `wl_shm`-буфер (~15–20 мс на `2560×1440`), сравнивает 64-битный хэш (при неизменном экране возвращает `changed: false` без записи BMP) и пишет готовый чистый BMP в кольцевой буфер `/dev/shm/comp-use-bridge-<pid>/`.
+- **CUA-форк Basalt (`cua/fast-vision`):**
+  - `--vision resident` + `--vision-max-tokens` держат веса ViT (`864 MiB`) и фиксированную рабочую арену постоянно в VRAM до автосайзинга `expert cache` (убирает ежешаговые `cudaDeviceSynchronize()`, выселения слотов и PCIe-перегонку);
+  - `ENCM <src> -` + `mmap`/`shm://` + `media://<handle>` убирают дисковый круг `.img`/`.part`/`.sve` и двойной SHA-256 (всё живёт в `MediaCache`);
+  - zero-`stbi` парсер BMP/`CSHM` + fused CUDA-кернел `qwen4_patch_rows_k` (с опциональным `--vision-unsharp`) выполняют BGR→RGB, нормализацию и patchify прямо на GPU через переиспользуемые pinned staging-буферы;
+  - `POST /v1/vision/encode` позволяет `FramePreencoder` запускать ViT асинхронно ещё до `/v1/chat/completions`, сводя `media_ms` на критическом пути до **`0.1 мс`** (на стоковом Basalt клиент автоматически деградирует при `404`/`405`/`501`).
 
 ### 2. Нативная шкала Qwen4 `0..1000 × 0..1000` и чистый кадр `1536×864`
 - **Жёсткий инвариант:** все координаты модели (`click!`, `right!`, `drag!`, `scroll!`, а также `pointer` в служебном штампе кадра) передаются строго в **нативной нормализованной шкале Qwen4 `0..1000 × 0..1000`** (`COORD_MAX = 1000`). **Запрещено** просить модель выдавать пиксельные координаты, добавлять чёрные полосы/линейки к кадру или рисовать жёлтые координатные сетки поверх изображения.
@@ -205,7 +211,7 @@ flowchart LR
 - `VoiceController` дожидается завершения прерванной задачи перед стартом следующей или перед `reset()` и перехватывает все исключения без утечек `Task exception was never retrieved`.
 
 ### 5. KV-cache и 3-уровневая память Basalt
-- В `basalt/basalt_config.json` включены `"media-cache": true`, `"prompt-cache-root": 512`, `"prompt-cache": 6` и `"max-context": 65536` (`kv: "nvfp4"`). Опционально можно добавить `"expert-profile-save": "/path/to/qwen4-cua.prof"` для сохранения профиля MoE expert-cache между перезапусками.
+- В `basalt/basalt_config.json` включены `"media-cache": true`, `"prompt-cache-root": 512`, `"prompt-cache": 6`, `"max-context": 32768` (`kv: "nvfp4"`) и `"expert-profile-save": "../.cache/qwen4-cua.prof"` для сохранения и обновления профиля MoE expert-cache между перезапусками (директория `.cache/` создаётся автоматически при автозапуске Basalt).
 - Каждый запрос идёт с `x-session-conversations: 1`, `x-session-id` и стабильным `session_id`; `AgentSession` сохраняет append-only префикс между командами подряд в `chat` / `voice` (без синхронного сброса `<think>` на старте новой задачи).
 - **Level 1 (эпохальная компакция картинок):** каждые `10` живых скринов (`max_live_images=10`) сворачивает старые кадры до `keep_recent_images=2`, оставляет `keep_full_reasoning_turns=2` последних рассуждений и очищает старые `<think>`.
 - **Level 2 (фоновый warmup после 12 с тишины):** `IdleMemoryManager` (`task_tail_warmup_s=12.0`, блокируется на время активного `run_task()` и речи VAD) очищает `<think>` и прогревает `prompt-cache-root` в VRAM.

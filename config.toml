@@ -56,6 +56,9 @@ model = "qwen4"
 # Automatically launch `<dir>/run_basalt.sh serve --config <config>` (or `bin/basalt.exe` on Windows) if `url` is not responding.
 auto_start = true
 
+# Eagerly pre-encode settled frames via `POST /v1/vision/encode` when supported by the Basalt fork.
+preencode = true
+
 # Optional extra PATH entries prepended when auto-starting Basalt (e.g. CUDA 13 DLL folders on Windows).
 extra_path = []
 

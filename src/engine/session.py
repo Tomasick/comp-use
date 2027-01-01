@@ -22,16 +22,13 @@ from engine.gc_tracker import GcPauseTracker
 from engine.history import ConversationHistory
 from engine.history_models import HistoryBudget
 from engine.input_guard import BridgeInputGuard
-from engine.memory_rebake import IdleMemoryManager
 from engine.pacer import ActionPacer, PacingProfile
 from engine.ports import SessionResult as SessionResult
 from engine.ports import TurnMetrics as TurnMetrics
-from engine.settle import ChangeFilter, adjust_plan_for_elapsed, extract_focus_point, settle_desktop
+from engine.preencode import SettleRequest, build_session_helpers, settle_next_frame
 from engine.thinking_policy import DynamicThinkingPolicy, ThinkingContext
 from engine.turn_exec import ChunkExecEnv, execute_ril_chunk
-from engine.turn_prep import StampState
 from engine.turn_trace import finish_turn_artifacts
-from engine.voice_prime import PrimeDeps, VoiceScreenPrimer
 
 
 class AgentSession:
@@ -66,15 +63,12 @@ class AgentSession:
         self._hooks, self._gc = ep.SessionHooks(), GcPauseTracker()
         self._pacer = ActionPacer(PacingProfile.from_config(self.config), clock_ms=self._clock_ms)
         self._last_frame_changed, self._current_pointer, self._last_sent_pointer = True, None, None
-        self._prefetched_frame: CapturedFrame | None = None
-        self._need_full_frame, self._speech_queue = True, deque[str]()
-        self._idle_memory = IdleMemoryManager(
-            self.history, self.inference, self.config, on_event=self._on_memory_event
+        self._prefetched_frame, self._need_full_frame, self._speech_queue = None, True, deque[str]()
+        self._idle_memory, self._primer, self._preenc = build_session_helpers(
+            self.history, self.inference, desktop, self._input, self.config, self._on_memory_event
         )
-        deps = PrimeDeps(self.history, self.inference, desktop, self._input, self.config)
-        self._primer = VoiceScreenPrimer(deps, on_event=self._on_memory_event)
-        dyn_on = self.config.dynamic_thinking and self.config.effort != "off"
-        self._thinking, self._last_turn_event = DynamicThinkingPolicy(enabled=dyn_on), None
+        dyn = self.config.dynamic_thinking and self.config.effort != "off"
+        self._thinking, self._last_turn_event = DynamicThinkingPolicy(enabled=dyn), None
         self._task_active, self._last_exec_done_ms = False, None
 
     def _on_memory_event(self, event: str) -> None:
@@ -109,9 +103,10 @@ class AgentSession:
     def interrupt(self, reason: str = "interrupted") -> None:
         """Cancel the active SSE stream and release all held keys/buttons immediately."""
         self._interrupt_reason = reason
+        self._cancel_event.set()
         self._idle_memory.cancel_now()
         self._primer.cancel_now()
-        self._cancel_event.set()
+        self._preenc.cancel_now()
         self._drop_prefetched()
         self._speech_queue.clear()
         self._pacer.reset()
@@ -132,6 +127,7 @@ class AgentSession:
         """Clear local history and rotate Basalt's session ID."""
         self._idle_memory.reset()
         self._primer.reset()
+        self._preenc.cancel_now()
         self.history.clear()
         self.inference.new_session()
         self._clear_counters()
@@ -191,7 +187,7 @@ class AgentSession:
     ) -> tuple[float, str, str | None, int, list[dict[str, Any]]]:
         self._current_pointer, now_ms = frame.pointer, self._clock_ms()
         stamp = tp.build_turn_stamp(
-            frame, StampState(now_ms, self._last_action_ms, self._input.held, self._last_error)
+            frame, tp.StampState(now_ms, self._last_action_ms, self._input.held, self._last_error)
         )
         img, collapsed, msgs = tp.build_turn_request(frame, pending_text, stamp, self.history)
         self._turn_counter += 1
@@ -219,6 +215,7 @@ class AgentSession:
                 )
             if frame.trace:
                 trace.merge(frame.trace)
+            await self._preenc.await_if_matching(frame.path)
             now_ms, stamp, img, collapsed, msgs = self._prepare_turn(frame, pending_text, task)
             self._last_frame_changed = frame.changed
             opts = self._thinking.build_options(
@@ -258,6 +255,7 @@ class AgentSession:
         """Cancel and await any background idle compaction, rebake, or voice prime work."""
         await self._idle_memory.cancel_and_wait()
         await self._primer.cancel_and_wait()
+        await self._preenc.cancel_and_wait()
 
     async def run_task(
         self, task: str, *, timeout_s: float = 300.0, max_turns: int = 100
@@ -331,17 +329,17 @@ class AgentSession:
             if res is not None:
                 return res
             pending_text = ""
-            d, c = self._last_exec_done_ms, self.config
+            d = self._last_exec_done_ms
             spent = 0.0 if d is None else self._clock_ms() - d
-            plan = adjust_plan_for_elapsed(self._pacer.plan_settle(last_ev, reply), spent)
-            flt = ChangeFilter(c.min_frame_diff_pct, self._last_sent_pointer, c.focus_radius)
-            focus = extract_focus_point(last_ev, self._current_pointer)
-            self._prefetched_frame = await settle_desktop(
-                self.desktop,
-                self._cancel_event,
-                plan,
-                clock_ms=self._clock_ms,
-                focus=focus,
-                change_filter=flt,
+            req = SettleRequest(
+                reply,
+                last_ev,
+                spent,
+                self._last_sent_pointer,
+                self._current_pointer,
+                self._preenc.schedule,
+            )
+            self._prefetched_frame = await settle_next_frame(
+                self.desktop, self._cancel_event, self._pacer, self.config, req, self._clock_ms
             )
         return await self._release_and_emit(acc, "max_turns", f"reached max_turns={max_turns}")

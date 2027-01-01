@@ -58,6 +58,7 @@ class AppConfig:
     basalt_url: str = "http://127.0.0.1:8080"
     basalt_model: str = "qwen4"
     basalt_auto_start: bool = True
+    basalt_preencode: bool = True
     basalt_extra_path: tuple[str, ...] = ()
     effort: str = "low"
     reasoning_budget: int = 128
@@ -192,6 +193,7 @@ def _parse_app_and_basalt(data: dict[str, Any], base: Path) -> dict[str, Any]:
         "basalt_url": str(bas.get("url", "http://127.0.0.1:8080")).strip(),
         "basalt_model": str(bas.get("model", "qwen4")).strip(),
         "basalt_auto_start": bool(bas.get("auto_start", True)),
+        "basalt_preencode": bool(bas.get("preencode", True)),
         "basalt_extra_path": parse_str_tuple(bas.get("extra_path"), "[basalt].extra_path"),
     }
 

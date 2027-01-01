@@ -71,6 +71,7 @@ class ChangeFilter:
     min_diff_pct: float = 0.03
     last_sent_pointer: tuple[int, int] | None = None
     focus_radius: int = 32
+    on_frame_ready: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +82,7 @@ class _SettleRuntime[TFrame: _FrameLike]:
     plan: SettlePlan
     now: Callable[[], float]
     change_filter: ChangeFilter | None = None
+    on_frame_ready: Callable[[str], None] | None = None
 
 
 def cursor_did_move(
@@ -159,12 +161,19 @@ __all__ = [
 
 async def _finish_settled[TFrame: _FrameLike](
     frame: TFrame,
-    encode_cached_fn: Callable[[], TFrame] | None,
-    cancel_event: asyncio.Event,
+    rt: _SettleRuntime[TFrame],
 ) -> TFrame:
-    if encode_cached_fn is None or not frame.changed or cancel_event.is_set():
+    if not frame.changed or rt.cancel_event.is_set():
         return frame
-    return await asyncio.to_thread(encode_cached_fn)
+    encoded = (
+        await asyncio.to_thread(rt.encode_cached_fn)
+        if rt.encode_cached_fn is not None and not getattr(frame, "path", None)
+        else frame
+    )
+    path = getattr(encoded, "path", None)
+    if rt.on_frame_ready is not None and isinstance(path, str) and path:
+        rt.on_frame_ready(path)
+    return encoded
 
 
 async def _debounce_frame[TFrame: _FrameLike](frame: TFrame, rt: _SettleRuntime[TFrame]) -> TFrame:
@@ -184,9 +193,9 @@ async def _poll_first_change[TFrame: _FrameLike](rt: _SettleRuntime[TFrame]) -> 
         frame = await asyncio.to_thread(rt.probe_fn)
         if _frame_is_significant(frame, rt.change_filter):
             if _is_major_change(frame):
-                return await _finish_settled(frame, rt.encode_cached_fn, rt.cancel_event)
+                return await _finish_settled(frame, rt)
             settled = await _debounce_frame(frame, rt)
-            return await _finish_settled(settled, rt.encode_cached_fn, rt.cancel_event)
+            return await _finish_settled(settled, rt)
         remaining = int(deadline - rt.now())
         if remaining <= 0:
             return _as_unchanged(frame)
@@ -203,13 +212,13 @@ async def _poll_stabilize[TFrame: _FrameLike](rt: _SettleRuntime[TFrame]) -> TFr
         if _frame_is_significant(frame, rt.change_filter):
             last_changed = frame
         elif last_changed is not None:
-            return await _finish_settled(last_changed, rt.encode_cached_fn, rt.cancel_event)
+            return await _finish_settled(last_changed, rt)
         else:
             return _as_unchanged(frame)
         remaining = int(deadline - rt.now())
         if remaining <= 0:
             if last_changed is not None:
-                return await _finish_settled(last_changed, rt.encode_cached_fn, rt.cancel_event)
+                return await _finish_settled(last_changed, rt)
             return _as_unchanged(frame)
         await cancellable_sleep(rt.cancel_event, min(rt.plan.poll_ms, remaining))
     return None
@@ -253,6 +262,7 @@ async def settle_desktop(
     """Settle a `DesktopPort` using probe-only hashing (with ROI noise filter) and cached encode."""
     now = clock_ms or (lambda: time.perf_counter() * 1000.0)
     radius = change_filter.focus_radius if change_filter is not None else 32
+    ready_cb = change_filter.on_frame_ready if change_filter is not None else None
     rt = _SettleRuntime(
         probe_fn=lambda: desktop.capture(probe_only=True, focus=focus, focus_radius=radius),
         encode_cached_fn=lambda: desktop.capture(encode_cached=True),
@@ -260,5 +270,6 @@ async def settle_desktop(
         plan=plan,
         now=now,
         change_filter=change_filter,
+        on_frame_ready=ready_cb,
     )
     return await _run_settle(rt)
