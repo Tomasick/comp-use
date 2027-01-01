@@ -43,6 +43,8 @@ pub enum ServerMessage {
         #[serde(default)]
         voice_level: f32,
         #[serde(default)]
+        tts_speaking: bool,
+        #[serde(default)]
         reasoning: String,
         #[serde(default)]
         output_text: String,
@@ -114,6 +116,10 @@ pub enum ServerMessage {
         cache_hit_pct: Option<f32>,
     },
     SessionReset,
+    TtsState {
+        #[serde(default)]
+        speaking: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

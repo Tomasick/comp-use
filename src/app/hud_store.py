@@ -13,6 +13,7 @@ from core.hud_protocol import (
     HudStateEvent,
     HudStepEvent,
     HudTaskResultEvent,
+    HudTtsStateEvent,
     HudVoiceEndEvent,
     HudVoiceLevelEvent,
     HudVoiceStartEvent,
@@ -34,6 +35,7 @@ class HudStateStore:
         self.turn = 0
         self.voice_active = False
         self.voice_level = 0.0
+        self.tts_speaking = False
         self.reasoning = ""
         self.output_text = ""
         self.detail = ""
@@ -56,6 +58,7 @@ class HudStateStore:
             "turn": self.turn,
             "voice_active": self.voice_active,
             "voice_level": self.voice_level,
+            "tts_speaking": self.tts_speaking,
             "reasoning": self.reasoning if self.show_reasoning else "",
             "output_text": self.output_text,
             "detail": self.detail,
@@ -120,6 +123,7 @@ class HudStateStore:
             self.detail = "" if soft_voice else status_label("stopped", lang=self.language)
             self.step_label = ""
             self.result_status = "interrupted"
+            self.tts_speaking = False
             self.cursor_x = None
             self.cursor_y = None
             self.cursor_visible = False
@@ -145,6 +149,7 @@ class HudStateStore:
         self.detail = ""
         self.result_status = None
         self.cache_hit_pct = None
+        self.tts_speaking = False
         self.cursor_x = None
         self.cursor_y = None
         self.cursor_visible = False
@@ -169,13 +174,14 @@ class HudStateStore:
 
     def apply(self, event: HudEvent) -> list[dict[str, Any]]:
         """Apply one domain event and return zero or more WS v1 dicts to broadcast."""
+        out: list[dict[str, Any]]
         match event:
             case HudVoiceStartEvent() | HudVoiceEndEvent() | HudVoiceLevelEvent():
-                return self._apply_voice(event)
+                out = self._apply_voice(event)
             case HudLlmDeltaEvent():
-                return self._apply_delta(event)
+                out = self._apply_delta(event)
             case HudTaskResultEvent():
-                return self._apply_result(event)
+                out = self._apply_result(event)
             case HudStepEvent():
                 self.turn = event.turn
                 self.step_label = event.label
@@ -183,9 +189,13 @@ class HudStateStore:
                     self.cursor_x = event.cursor_x
                     self.cursor_y = event.cursor_y
                     self.cursor_visible = True
-                return [event_to_dict(event)]
+                out = [event_to_dict(event)]
             case HudStateEvent():
-                return self._apply_state(event)
+                out = self._apply_state(event)
             case HudSessionResetEvent():
                 self._reset_fields()
-                return [event_to_dict(event)]
+                out = [event_to_dict(event)]
+            case HudTtsStateEvent():
+                self.tts_speaking = event.speaking
+                out = [event_to_dict(event)]
+        return out

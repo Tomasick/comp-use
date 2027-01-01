@@ -26,6 +26,7 @@ from app.hud_bridge import HudBridge, run_voice_dry_run_with_hud, start_hud_brid
 from app.runlog import AsyncLogSaver
 from app.tts_bridge import TtsBridge, start_tts_bridge
 from app.voice import run_voice_dry_run
+from core.hud_protocol import HudTtsStateEvent
 from core.prompt import build_machine_description
 from engine.history_models import HistoryBudget
 from engine.ports import SessionHooks, SessionResult
@@ -96,6 +97,11 @@ async def _attach_session_hooks(
     tts = await start_tts_bridge(tts_cfg, loop, language=args.language, log_path=tts_log)
     if tts is not None:
         hooks = tts.attach_session_hooks(hooks)
+        if hud is not None:
+            hud_ref = hud
+            tts.service.set_speaking_hook(
+                lambda speaking: hud_ref.publish_threadsafe(HudTtsStateEvent(speaking))
+            )
     session.set_hooks(hooks)
     return hud, tts
 

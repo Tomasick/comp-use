@@ -59,6 +59,21 @@ class TtsTextTests(unittest.TestCase):
         )
         self.assertEqual(chunker.finish("Новая фраза уже здесь!"), [])
 
+    def test_chunker_splits_long_multi_clause_russian_sentence(self) -> None:
+        long_text = (
+            "Идея в том, чтобы компьютерный агент действовал в реальном времени: "
+            "вместо размышления перед каждым кликом модель разделяет медленный думающий модуль "
+            "и быстрый модуль действий, который сразу нажимает на кнопки, — так ответы ускоряются "
+            "в разы, а качество на задачах с рабочим столом, вебом и мобильными приложениями "
+            "даже растёт."
+        )
+        chunker = TtsChunker()
+        chunks = chunker.finish(long_text)
+        self.assertGreaterEqual(len(chunks), 3)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 120, f"chunk too long: {len(chunk)} -> {chunk!r}")
+        self.assertEqual(" ".join(chunks).split(), long_text.split())
+
 
 if __name__ == "__main__":
     unittest.main()

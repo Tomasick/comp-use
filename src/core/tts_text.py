@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 
 _MIN_CHUNK_NONSPACE = 12
+_CLAUSE_CHUNK_NONSPACE = 55
+_MAX_CHUNK_CHARS = 115
 _ABBREVIATIONS = frozenset({"т.д.", "т.п.", "г.", "см.", "ул.", "д.", "др.", "стр.", "рис."})
 _ALLOWED_TAGS = frozenset({"[laughter]", "[sigh]", "[chuckle]", "[gasp]", "[cough]", "[yawn]"})
 _TAG_RE = re.compile(r"\[([a-z]+)\]", re.IGNORECASE)
@@ -224,11 +226,26 @@ def _nonspace_len(text: str) -> int:
     return sum(1 for ch in text if not ch.isspace())
 
 
-class TtsChunker:
-    """Incremental sentence splitter with deduplication against final task text."""
+def _is_soft_boundary(buf: str, idx: int) -> bool:
+    ch = buf[idx]
+    if ch not in ":;—–,":
+        return False
+    return idx + 1 >= len(buf) or buf[idx + 1].isspace()
 
-    def __init__(self, *, min_chars: int = _MIN_CHUNK_NONSPACE) -> None:
+
+class TtsChunker:
+    """Incremental sentence/clause splitter with deduplication against final task text."""
+
+    def __init__(
+        self,
+        *,
+        min_chars: int = _MIN_CHUNK_NONSPACE,
+        clause_chars: int = _CLAUSE_CHUNK_NONSPACE,
+        max_chars: int = _MAX_CHUNK_CHARS,
+    ) -> None:
         self._min_chars = min_chars
+        self._clause_chars = clause_chars
+        self._max_chars = max_chars
         self._seen_raw = ""
         self._pending = ""
 
@@ -237,21 +254,48 @@ class TtsChunker:
         self._seen_raw = ""
         self._pending = ""
 
+    def _pop_at(self, cut: int) -> str:
+        candidate = self._pending[: cut + 1].strip()
+        self._pending = self._pending[cut + 1 :].lstrip()
+        return candidate
+
+    def _find_soft_or_hard_cut(self) -> int | None:
+        buf = self._pending
+        last_soft: int | None = None
+        last_space: int | None = None
+        limit = min(len(buf), self._max_chars)
+        for idx in range(limit):
+            if buf[idx].isspace():
+                last_space = idx
+            if _is_soft_boundary(buf, idx) and _nonspace_len(buf[: idx + 1]) >= self._clause_chars:
+                last_soft = idx
+        if last_soft is not None:
+            return last_soft
+        if len(buf) > self._max_chars and last_space is not None:
+            return last_space
+        return None
+
     def _drain_sentences(self, *, force_end: bool) -> list[str]:
         chunks: list[str] = []
         scan_from = 0
-        while scan_from < len(self._pending):
+        while self._pending:
             cut = self._find_next_cut(scan_from)
-            if cut is None:
-                break
-            candidate = self._pending[: cut + 1].strip()
-            if _nonspace_len(candidate) < self._min_chars and not force_end:
-                scan_from = cut + 1
+            if cut is not None:
+                if _nonspace_len(self._pending[: cut + 1]) < self._min_chars and not force_end:
+                    scan_from = cut + 1
+                    continue
+                if cut >= self._max_chars and (soft := self._find_soft_or_hard_cut()) is not None:
+                    cut = soft
+                if chunk := self._pop_at(cut):
+                    chunks.append(chunk)
+                scan_from = 0
                 continue
-            if candidate:
-                chunks.append(candidate)
-            self._pending = self._pending[cut + 1 :].lstrip()
-            scan_from = 0
+            if (soft := self._find_soft_or_hard_cut()) is not None:
+                if chunk := self._pop_at(soft):
+                    chunks.append(chunk)
+                scan_from = 0
+                continue
+            break
         return chunks
 
     def _find_next_cut(self, start: int) -> int | None:

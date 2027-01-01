@@ -162,6 +162,7 @@ pub struct HudState {
     pub pose_blend: f32,
     pub voice_level: f32,
     pub voice_active: bool,
+    pub tts_speaking: bool,
     pub show_reasoning: bool,
     pub reasoning_text: String,
     pub output_text: String,
@@ -238,6 +239,7 @@ impl HudState {
             pose_blend: 1.0,
             voice_level: 0.0,
             voice_active: false,
+            tts_speaking: false,
             show_reasoning: false,
             reasoning_text: String::new(),
             output_text: String::new(),
@@ -366,6 +368,7 @@ impl HudState {
         self.target_opacity = 0.30;
         self.voice_active = false;
         self.voice_level = 0.0;
+        self.tts_speaking = false;
         self.state_until_ms = None;
         self.clear_speech_and_cursor();
     }
@@ -377,6 +380,7 @@ impl HudState {
         self.reveal_accum = 0.0;
         self.pending_hold_after_reveal = false;
         self.speech_phase = SpeechPhase::Hidden;
+        self.tts_speaking = false;
         self.speech_box_pos = None;
         self.speech_on_right = None;
         self.speech_below = None;
@@ -504,6 +508,7 @@ impl HudState {
                 show_reasoning,
                 voice_active,
                 voice_level,
+                tts_speaking,
                 reasoning,
                 output_text,
                 detail,
@@ -516,6 +521,7 @@ impl HudState {
                 self.show_reasoning = show_reasoning;
                 self.voice_active = voice_active;
                 self.voice_level = voice_level.clamp(0.0, 1.0);
+                self.tts_speaking = tts_speaking;
                 self.reasoning_text = if show_reasoning { reasoning } else { String::new() };
                 self.output_text = output_text;
                 self.set_visual_state(state, &detail, now_ms);
@@ -710,6 +716,13 @@ impl HudState {
             ServerMessage::SessionReset => {
                 self.clear_speech_and_cursor();
                 self.set_visual_state(AgentVisualState::Idle, "", now_ms);
+            }
+            ServerMessage::TtsState { speaking } => {
+                self.tts_speaking = speaking;
+                if !speaking && matches!(self.speech_phase, SpeechPhase::Holding) {
+                    self.speech_phase_start_ms = now_ms;
+                    self.speech_hold_ms = self.speech_hold_ms.min(2_500);
+                }
             }
         }
     }
@@ -1007,7 +1020,7 @@ impl HudState {
                 }
             }
             SpeechPhase::Holding => {
-                if elapsed >= self.speech_hold_ms {
+                if !self.tts_speaking && elapsed >= self.speech_hold_ms {
                     self.speech_phase = SpeechPhase::Collapsing(0.0);
                     self.speech_phase_start_ms = now_ms;
                 }
@@ -1400,6 +1413,7 @@ mod tests {
             turn: 1,
             voice_active: false,
             voice_level: 0.0,
+            tts_speaking: false,
             reasoning: "Думаю над задачей".into(),
             output_text: String::new(),
             detail: String::new(),
@@ -1627,6 +1641,7 @@ mod tests {
                 turn: 4,
                 voice_active: false,
                 voice_level: 0.0,
+                tts_speaking: false,
                 reasoning: String::new(),
                 output_text: String::new(),
                 detail: String::new(),
@@ -1678,5 +1693,28 @@ mod tests {
         }, 30);
         s.tick(40);
         assert_eq!(s.scroll_hint.map(|h| h.dir), Some(-1));
+    }
+
+    #[test]
+    fn tts_speaking_holds_speech_bubble_until_done() {
+        let mut s = make_state();
+        s.apply_message(ServerMessage::TtsState { speaking: true }, 0);
+        s.apply_message(ServerMessage::TaskResult {
+            status: "answer".into(),
+            text: "Короткий ответ.".into(),
+            turns: 1,
+            cache_hit_pct: None,
+        }, 10);
+        s.tick(200);
+        for t in (250..=1_500).step_by(50) {
+            s.tick(t);
+        }
+        s.tick(20_000);
+        assert!(matches!(s.speech_phase, SpeechPhase::Holding));
+        s.apply_message(ServerMessage::TtsState { speaking: false }, 20_100);
+        s.tick(21_000);
+        assert!(matches!(s.speech_phase, SpeechPhase::Holding));
+        s.tick(23_000);
+        assert!(matches!(s.speech_phase, SpeechPhase::Collapsing(_) | SpeechPhase::Hidden));
     }
 }

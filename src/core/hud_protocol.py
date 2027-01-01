@@ -78,6 +78,13 @@ class HudSessionResetEvent:
     """Clears displayed HUD state when the agent session is reset."""
 
 
+@dataclass(frozen=True, slots=True)
+class HudTtsStateEvent:
+    """Tracks whether local TTS is actively synthesizing or speaking a reply."""
+
+    speaking: bool
+
+
 HudEvent = (
     HudStateEvent
     | HudVoiceStartEvent
@@ -87,6 +94,7 @@ HudEvent = (
     | HudLlmDeltaEvent
     | HudTaskResultEvent
     | HudSessionResetEvent
+    | HudTtsStateEvent
 )
 
 
@@ -140,4 +148,6 @@ def event_to_dict(event: HudEvent) -> dict[str, Any]:
             }
         case HudSessionResetEvent():
             body = {"type": "session_reset"}
+        case HudTtsStateEvent(speaking=speaking):
+            body = {"type": "tts_state", "speaking": speaking}
     return {"v": HUD_PROTOCOL_VERSION, **body}
