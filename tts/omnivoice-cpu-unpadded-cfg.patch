@@ -1,0 +1,303 @@
+diff --git a/src/maskgit-tts.h b/src/maskgit-tts.h
+index 2fbbe5a..de3cf82 100644
+--- a/src/maskgit-tts.h
++++ b/src/maskgit-tts.h
+@@ -168,12 +168,32 @@ static std::vector<int32_t> maskgit_generate(PipelineTTS *         pt,
+ 
+     double fwd_total_ms = 0.0;
+ 
+-    // Cache the inputs that stay constant across the 32 MaskGIT steps. The
+-    // attention mask in particular is heavy to convert to F16 (~9 ms on the
+-    // typical voice cloning shape), so building it once amortizes the cost.
+-    MaskgitBatchedCtx batched_ctx;
+-    pipeline_tts_llm_batched_ctx_init(&batched_ctx, prompt->audio_mask.data(), prompt->attention_mask.data(), B_prime,
+-                                      S);
++    // Unpadded split CFG fast-path: when cond (c_len) is longer than uncond
++    // (u_len == T), run two static B=1 bidirectional graphs instead of padding
++    // uncond with (c_len - T) dead tokens. Mathematically identical to the
++    // padded B'=2 path and eliminates ~39% of transformer FLOPs on voice cloning.
++    const bool split_cfg = (dump_dir == nullptr) && (prompt->B == 1) && (prompt->B_prime == 2) &&
++                           (prompt->u_len == T) && (prompt->u_len < prompt->c_len);
++
++    MaskgitBatchedCtx    batched_ctx;
++    MaskgitBatchedCtx    cond_ctx;
++    MaskgitBatchedCtx    uncond_ctx;
++    std::vector<int32_t> uncond_ids;
++    if (split_cfg) {
++        pipeline_tts_llm_batched_ctx_init(&cond_ctx, prompt->audio_mask.data(), nullptr, 1, prompt->c_len);
++        cond_ctx.audio_offset = audio_start_cond;
++        pipeline_tts_llm_batched_ctx_init(&uncond_ctx, prompt->audio_mask.data() + prompt->c_len, nullptr, 1,
++                                          prompt->u_len);
++        uncond_ctx.audio_offset = 0;
++        uncond_ids.resize((size_t) K * (size_t) prompt->u_len);
++        for (int k = 0; k < K; k++) {
++            const int32_t * src = prompt->input_ids.data() + ((size_t) 1 * K + k) * S;
++            std::copy(src, src + prompt->u_len, uncond_ids.begin() + (size_t) k * (size_t) prompt->u_len);
++        }
++    } else {
++        pipeline_tts_llm_batched_ctx_init(&batched_ctx, prompt->audio_mask.data(), prompt->attention_mask.data(),
++                                          B_prime, S);
++    }
+ 
+     for (int step = 0; step < cfg.num_step; step++) {
+         int k_demask = sched[step];
+@@ -183,33 +203,50 @@ static std::vector<int32_t> maskgit_generate(PipelineTTS *         pt,
+ 
+         const char *                                hidden_dump = (step == 0 && dump_dir) ? dump_dir : nullptr;
+         const std::chrono::steady_clock::time_point fwd_t0      = std::chrono::steady_clock::now();
+-        std::vector<float>                          logits_full =
+-            pipeline_tts_llm_forward_batched(pt, prompt->input_ids.data(), &batched_ctx, K, T, hidden_dump);
++        std::vector<float>                          c_audio_buf;
++        std::vector<float>                          u_audio_buf;
++        std::vector<float>                          logits_full;
++        if (split_cfg) {
++            c_audio_buf =
++                pipeline_tts_llm_forward_batched(pt, prompt->input_ids.data(), &cond_ctx, K, T, nullptr);
++            if (cfg.guidance_scale != 0.0f) {
++                u_audio_buf = pipeline_tts_llm_forward_batched(pt, uncond_ids.data(), &uncond_ctx, K, T, nullptr);
++            }
++        } else {
++            logits_full =
++                pipeline_tts_llm_forward_batched(pt, prompt->input_ids.data(), &batched_ctx, K, T, hidden_dump);
++        }
+         const std::chrono::steady_clock::time_point fwd_t1 = std::chrono::steady_clock::now();
+         fwd_total_ms += std::chrono::duration<double, std::milli>(fwd_t1 - fwd_t0).count();
+ 
+-        // The forward returns either the full B'*V*K*S logits (debug path,
+-        // hidden_dump set) or just the audio window 2*V*K*T (production path).
+-        // Adapt the offsets accordingly.
+         const bool   audio_only    = (hidden_dump == nullptr);
+         const size_t per_audio     = (size_t) V * (size_t) K * (size_t) T;
+         const size_t per_full_item = (size_t) V * (size_t) K * (size_t) S;
+-        const size_t expected      = audio_only ? 2 * per_audio : (size_t) B_prime * per_full_item;
+-        if (logits_full.size() != expected) {
+-            fprintf(stderr, "[MaskGIT] FATAL: forward returned %zu f32 (expected %zu)\n", logits_full.size(), expected);
+-            pipeline_tts_llm_batched_ctx_free(pt, &batched_ctx);
+-            return {};
++        const float * src_cond     = nullptr;
++        const float * src_uncond   = nullptr;
++        if (split_cfg) {
++            if (c_audio_buf.size() != per_audio ||
++                (cfg.guidance_scale != 0.0f && u_audio_buf.size() != per_audio)) {
++                fprintf(stderr, "[MaskGIT] FATAL: split CFG forward returned wrong size\n");
++                pipeline_tts_llm_batched_ctx_free(pt, &cond_ctx);
++                pipeline_tts_llm_batched_ctx_free(pt, &uncond_ctx);
++                return {};
++            }
++            src_cond   = c_audio_buf.data();
++            src_uncond = (cfg.guidance_scale != 0.0f) ? u_audio_buf.data() : c_audio_buf.data();
++        } else {
++            const size_t expected = audio_only ? 2 * per_audio : (size_t) B_prime * per_full_item;
++            if (logits_full.size() != expected) {
++                fprintf(stderr, "[MaskGIT] FATAL: forward returned %zu f32 (expected %zu)\n", logits_full.size(),
++                        expected);
++                pipeline_tts_llm_batched_ctx_free(pt, &batched_ctx);
++                return {};
++            }
++            src_cond   = audio_only ? logits_full.data() : logits_full.data() + 0 * per_full_item;
++            src_uncond = audio_only ? logits_full.data() + per_audio : logits_full.data() + 1 * per_full_item;
+         }
+-
+-        // Extract cond and uncond logits at audio positions, layout [K, T, V].
+-        // Audio-only path: cond and uncond are already compact [V, K, T] per
+-        // row, source index = (t * K + k) * V on each row.
+-        // Full path: cond row 0 audio is at S range [audio_start_cond, S),
+-        // uncond row 1 audio is at [0, T).
+         std::vector<float> c_log((size_t) K * (size_t) T * (size_t) V);
+         std::vector<float> u_log((size_t) K * (size_t) T * (size_t) V);
+-        const float *      src_cond = audio_only ? logits_full.data() : logits_full.data() + 0 * per_full_item;
+-        const float * src_uncond = audio_only ? logits_full.data() + per_audio : logits_full.data() + 1 * per_full_item;
+         for (int k = 0; k < K; k++) {
+             for (int t = 0; t < T; t++) {
+                 size_t cond_off = audio_only ? ((size_t) t * K + k) * V : ((size_t) (audio_start_cond + t) * K + k) * V;
+@@ -350,6 +387,9 @@ static std::vector<int32_t> maskgit_generate(PipelineTTS *         pt,
+             prompt->input_ids[((size_t) 0 * K + k) * S + (size_t) (audio_start_cond + t)] = v;
+             // uncond row: input_ids[1, k, t]
+             prompt->input_ids[((size_t) 1 * K + k) * S + (size_t) t]                      = v;
++            if (split_cfg) {
++                uncond_ids[(size_t) k * (size_t) prompt->u_len + (size_t) t] = v;
++            }
+         }
+ 
+         fprintf(stderr, "[MaskGIT-Step] %d/%d demask=%d remaining=%d\n", step + 1, cfg.num_step, k_demask,
+@@ -363,6 +403,11 @@ static std::vector<int32_t> maskgit_generate(PipelineTTS *         pt,
+         *ctr_lo_inout = ctr_lo;
+     }
+ 
+-    pipeline_tts_llm_batched_ctx_free(pt, &batched_ctx);
++    if (split_cfg) {
++        pipeline_tts_llm_batched_ctx_free(pt, &cond_ctx);
++        pipeline_tts_llm_batched_ctx_free(pt, &uncond_ctx);
++    } else {
++        pipeline_tts_llm_batched_ctx_free(pt, &batched_ctx);
++    }
+     return tokens;
+ }
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index 24871ac..227754c 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -399,14 +399,14 @@ static bool lm_batched_graph_build(PipelineTTS * pt, MaskgitBatchedCtx * ctx, in
+     // positions bake once, so they also carry the output flag: the allocator
+     // never frees an output, which keeps their slots out of the intermediate
+     // reuse pool across replays.
+-    // [1, S, B_prime] so multiplying with hidden states [H, S, B_prime]
+-    // broadcasts on H (dim 0) and matches per (s, b).
+-    struct ggml_tensor * t_mask = ggml_new_tensor_3d(gctx, GGML_TYPE_F32, 1, S, B_prime);
++    struct ggml_tensor * t_mask = (B_prime == 1) ? ggml_new_tensor_2d(gctx, GGML_TYPE_F32, 1, S) :
++                                                   ggml_new_tensor_3d(gctx, GGML_TYPE_F32, 1, S, B_prime);
+     ggml_set_name(t_mask, "mask");
+     ggml_set_input(t_mask);
+     ggml_set_output(t_mask);
+ 
+-    struct ggml_tensor * t_inv_mask = ggml_new_tensor_3d(gctx, GGML_TYPE_F32, 1, S, B_prime);
++    struct ggml_tensor * t_inv_mask = (B_prime == 1) ? ggml_new_tensor_2d(gctx, GGML_TYPE_F32, 1, S) :
++                                                       ggml_new_tensor_3d(gctx, GGML_TYPE_F32, 1, S, B_prime);
+     ggml_set_name(t_inv_mask, "inv_mask");
+     ggml_set_input(t_inv_mask);
+     ggml_set_output(t_inv_mask);
+@@ -417,19 +417,15 @@ static bool lm_batched_graph_build(PipelineTTS * pt, MaskgitBatchedCtx * ctx, in
+     ggml_set_input(t_positions);
+     ggml_set_output(t_positions);
+ 
+-    // Per-row attention bias. flash_attn_ext expects mask [n_kv, n_batch, ne32, ne33]
+-    // with n_head broadcast through ne32 and the outer batch through ne33. Layout
+-    // [S, S, 1, B_prime]: skv fast, sq mid, head broadcast, batch on the slowest.
++    // Per-row attention bias. NULL means full bidirectional attention.
+     struct ggml_tensor * t_attn = NULL;
+     if (ctx->has_attn_mask) {
+-        t_attn = ggml_new_tensor_4d(gctx, GGML_TYPE_F16, S, S, 1, B_prime);
++        t_attn = (B_prime == 1) ? ggml_new_tensor_2d(gctx, GGML_TYPE_F16, S, S) :
++                                  ggml_new_tensor_4d(gctx, GGML_TYPE_F16, S, S, 1, B_prime);
+         ggml_set_name(t_attn, "attn_mask");
+         ggml_set_input(t_attn);
+         ggml_set_output(t_attn);
+     }
+-    // Custom embed. The flat get_rows runs on a B_prime * S row index buffer
+-    // and produces [H, B_prime * S] which we promote to [H, S, B_prime] before
+-    // the multiply broadcast and the stack.
+     struct ggml_tensor * text_embeds_flat  = ggml_get_rows(gctx, pt->lm.embed_tokens, t_text_ids);
+     struct ggml_tensor * audio_embeds_flat = NULL;
+     for (int k = 0; k < K; k++) {
+@@ -438,54 +434,65 @@ static bool lm_batched_graph_build(PipelineTTS * pt, MaskgitBatchedCtx * ctx, in
+         struct ggml_tensor * emb_k = ggml_get_rows(gctx, pt->lm.audio_embeddings, idx_k);
+         audio_embeds_flat          = (k == 0) ? emb_k : ggml_add(gctx, audio_embeds_flat, emb_k);
+     }
+-    struct ggml_tensor * text_embeds   = ggml_reshape_3d(gctx, text_embeds_flat, H, S, B_prime);
+-    struct ggml_tensor * audio_embeds  = ggml_reshape_3d(gctx, audio_embeds_flat, H, S, B_prime);
++    struct ggml_tensor * text_embeds  = (B_prime == 1) ? text_embeds_flat :
++                                                         ggml_reshape_3d(gctx, text_embeds_flat, H, S, B_prime);
++    struct ggml_tensor * audio_embeds = (B_prime == 1) ? audio_embeds_flat :
++                                                         ggml_reshape_3d(gctx, audio_embeds_flat, H, S, B_prime);
+     struct ggml_tensor * text_branch   = ggml_mul(gctx, text_embeds, t_inv_mask);
+     struct ggml_tensor * audio_branch  = ggml_mul(gctx, audio_embeds, t_mask);
+     struct ggml_tensor * inputs_embeds = ggml_add(gctx, text_branch, audio_branch);
+ 
+-    // 28L Qwen3 stack with B = B_prime, mask carried per-row.
++    // 28L Qwen3 stack with B = B_prime, mask carried per-row (or NULL bidir).
+     struct ggml_tensor * hidden =
+         qwen3_build_layers(gctx, cfg, pt->lm.layers, pt->lm.final_norm, inputs_embeds, t_positions, t_attn, S,
+                            pt->use_flash_attn, pt->clamp_fp16, nullptr, nullptr, -1, nullptr, B_prime);
+ 
+-    // audio_heads readout. hidden is [H, S, B_prime], audio_heads is [H, V*K],
+-    // mul_mat returns [V*K, S, B_prime] which we reshape to [V, K, S, B_prime].
+-    // Linear memory order [B_prime, S, K, V] matches the per-item layout the
+-    // single forward returns (V*K*S floats per row, B' rows stacked), so the
+-    // MaskGIT decoder reads it without further reshuffle.
+-    struct ggml_tensor * logits_flat = ggml_mul_mat(gctx, pt->lm.audio_heads, hidden);
+-    struct ggml_tensor * logits      = ggml_reshape_4d(gctx, logits_flat, V, K, S, B_prime);
+-    ggml_set_name(logits, "audio_logits");
+-
+-    // Audio truncation: with T_audio > 0 the decoder only reads the audio
+-    // window on cond row 0 (range [S - T_audio, S)) and uncond row 1 (range
+-    // [0, T_audio)). Cutting these views before set_output shrinks the
+-    // GPU->CPU transfer to 2 * V * K * T_audio floats. Math is identical.
++    // Pre-matmul audio_heads slicing: only project the target audio window(s)
++    // when T_audio > 0. Mathematically identical to projecting all S tokens and
++    // slicing afterward, while avoiding ~78% wasted matmul FLOPs on CPU.
+     struct ggml_tensor * cond_audio   = nullptr;
+     struct ggml_tensor * uncond_audio = nullptr;
+-    if (T_audio > 0) {
+-        size_t               cond_offset = (size_t) (S - T_audio) * logits->nb[2] + (size_t) 0 * logits->nb[3];
+-        struct ggml_tensor * cond_view =
+-            ggml_view_4d(gctx, logits, V, K, T_audio, 1, logits->nb[1], logits->nb[2], logits->nb[3], cond_offset);
+-        cond_audio = ggml_cont(gctx, cond_view);
++    struct ggml_tensor * logits       = nullptr;
++    if (T_audio > 0 && B_prime == 1) {
++        struct ggml_tensor * h_win =
++            (ctx->audio_offset == 0 && T_audio == S) ?
++                hidden :
++                ggml_cont(gctx, ggml_view_2d(gctx, hidden, H, T_audio, hidden->nb[1],
++                                             (size_t) ctx->audio_offset * hidden->nb[1]));
++        struct ggml_tensor * c_flat = ggml_mul_mat(gctx, pt->lm.audio_heads, h_win);
++        cond_audio                  = ggml_reshape_3d(gctx, c_flat, V, K, T_audio);
++        ggml_set_name(cond_audio, "cond_audio_logits");
++        ggml_set_output(cond_audio);
++    } else if (T_audio > 0) {
++        size_t               cond_off = (size_t) (S - T_audio) * hidden->nb[1];
++        struct ggml_tensor * cond_h =
++            ggml_cont(gctx, ggml_view_2d(gctx, hidden, H, T_audio, hidden->nb[1], cond_off));
++        struct ggml_tensor * c_flat = ggml_mul_mat(gctx, pt->lm.audio_heads, cond_h);
++        cond_audio                  = ggml_reshape_3d(gctx, c_flat, V, K, T_audio);
+         ggml_set_name(cond_audio, "cond_audio_logits");
+         ggml_set_output(cond_audio);
+ 
+-        size_t               uncond_offset = (size_t) 0 * logits->nb[2] + (size_t) 1 * logits->nb[3];
+-        struct ggml_tensor * uncond_view =
+-            ggml_view_4d(gctx, logits, V, K, T_audio, 1, logits->nb[1], logits->nb[2], logits->nb[3], uncond_offset);
+-        uncond_audio = ggml_cont(gctx, uncond_view);
++        size_t               uncond_off = (size_t) 1 * hidden->nb[2];
++        struct ggml_tensor * uncond_h =
++            ggml_cont(gctx, ggml_view_2d(gctx, hidden, H, T_audio, hidden->nb[1], uncond_off));
++        struct ggml_tensor * u_flat = ggml_mul_mat(gctx, pt->lm.audio_heads, uncond_h);
++        uncond_audio                = ggml_reshape_3d(gctx, u_flat, V, K, T_audio);
+         ggml_set_name(uncond_audio, "uncond_audio_logits");
+         ggml_set_output(uncond_audio);
+     } else {
++        struct ggml_tensor * logits_flat = ggml_mul_mat(gctx, pt->lm.audio_heads, hidden);
++        logits = (B_prime == 1) ? ggml_reshape_3d(gctx, logits_flat, V, K, S) :
++                                  ggml_reshape_4d(gctx, logits_flat, V, K, S, B_prime);
++        ggml_set_name(logits, "audio_logits");
+         ggml_set_output(logits);
+     }
+ 
+     struct ggml_cgraph * graph = ggml_new_graph_custom(gctx, n_max_nodes, false);
+     if (T_audio > 0) {
+         ggml_build_forward_expand(graph, cond_audio);
+-        ggml_build_forward_expand(graph, uncond_audio);
++        if (uncond_audio) {
++            ggml_build_forward_expand(graph, uncond_audio);
++        }
+     } else {
+         ggml_build_forward_expand(graph, logits);
+     }
+@@ -643,9 +650,14 @@ std::vector<float> pipeline_tts_llm_forward_batched(PipelineTTS *       pt,
+     std::vector<float> out;
+     if (T_audio > 0) {
+         const size_t per_audio = (size_t) V * (size_t) K * (size_t) T_audio;
+-        out.resize(2 * per_audio);
+-        ggml_backend_tensor_get(ctx->lm_cond_audio, out.data(), 0, per_audio * sizeof(float));
+-        ggml_backend_tensor_get(ctx->lm_uncond_audio, out.data() + per_audio, 0, per_audio * sizeof(float));
++        if (B_prime == 1) {
++            out.resize(per_audio);
++            ggml_backend_tensor_get(ctx->lm_cond_audio, out.data(), 0, per_audio * sizeof(float));
++        } else {
++            out.resize(2 * per_audio);
++            ggml_backend_tensor_get(ctx->lm_cond_audio, out.data(), 0, per_audio * sizeof(float));
++            ggml_backend_tensor_get(ctx->lm_uncond_audio, out.data() + per_audio, 0, per_audio * sizeof(float));
++        }
+     } else {
+         const size_t n = ggml_nelements(ctx->lm_logits);
+         out.resize(n);
+diff --git a/src/pipeline-tts.h b/src/pipeline-tts.h
+index 07fb8c9..2271b71 100644
+--- a/src/pipeline-tts.h
++++ b/src/pipeline-tts.h
+@@ -79,6 +79,7 @@ std::vector<float> pipeline_tts_llm_forward(PipelineTTS *   pt,
+ struct MaskgitBatchedCtx {
+     int B_prime;
+     int S;
++    int audio_offset = 0;
+ 
+     std::vector<float>    mask_f;      // [B', S]
+     std::vector<float>    inv_mask_f;  // [B', S]

@@ -128,6 +128,10 @@ if [[ "$WITH_TTS" -eq 1 ]]; then
     mkdir -p "$ROOT/tts/models/omnivoice"
     git clone --recurse-submodules --depth 1 https://github.com/ServeurpersoCom/omnivoice.cpp.git "$TTS_SRC"
   fi
+  TTS_PATCH="$ROOT/tts/omnivoice-cpu-unpadded-cfg.patch"
+  if [[ -f "$TTS_PATCH" ]] && git -C "$TTS_SRC" apply --check "$TTS_PATCH" 2>/dev/null; then
+    git -C "$TTS_SRC" apply "$TTS_PATCH"
+  fi
   cmake -S "$TTS_SRC" -B "$TTS_SRC/build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DOMNIVOICE_SHARED=ON \
