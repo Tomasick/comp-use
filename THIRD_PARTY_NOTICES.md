@@ -18,10 +18,18 @@ This project (`comp-use`) is licensed under the **MIT License** (see [LICENSE](L
 - **License:** MIT License, Copyright (c) 2026 Jesús Gulfo
 - **Role:** External local VLM inference server queried over HTTP/SSE (`127.0.0.1:8080`). Only the minimal template configuration `basalt/basalt_config.json` is included here.
 
+### TinyASR
+- **Source:** https://github.com/dkaraush/tinyasr
+- **Role:** Primary CPU-only streaming Russian/English STT engine compiled into `native/tinyasr-worker`. Model weights (`en-ru-uk.tzf`, `silero_vad.onnx`, optional `tinylid.bin`) are provided separately by the user.
+
+### mmBERT-small
+- **Source:** https://huggingface.co/jhu-clsp/mmBERT-small
+- **Role:** Optional backbone used offline by `stt/train/train_router.py` to export a CPU-only INT8 ONNX semantic splitter and goal router (`stt/models/semantic-router/`). Weights are not bundled.
+
 ### GigaAM
 - **Source:** https://github.com/salute-developers/GigaAM
 - **License:** MIT License
-- **Role:** Optional CPU-only streaming Russian/English STT used by `stt/worker.py`. Model weights (`gigaam-v4-320ms`) are downloaded separately by the user.
+- **Role:** Optional legacy CPU-only streaming Russian/English STT used by `stt/worker.py` (installed only with `--with-gigaam` / `-WithGigaam`). Model weights (`gigaam-v4-320ms`) are downloaded separately by the user.
 
 ### Silero VAD
 - **Source:** https://github.com/snakers4/silero-vad

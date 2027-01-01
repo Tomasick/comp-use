@@ -22,12 +22,14 @@ flowchart LR
 
     subgraph L1["Слой 1: src/adapters"]
         BA["basalt.py (HTTP/1.1 keep-alive + SSE)"]
-        WA["wayland.py + wayland_proto.py"]
-        ST["stt.py (STTRouter + GigaAMWorker)"]
+        DE["desktop/ (unix + tcp + factory)"]
+        AU["audio/ (parec + WASAPI)"]
+        ST["stt/ + stt_router.py (TinyASR / GigaAM)"]
+        SM["semantic/ (CPU ONNX mmBERT-small)"]
     end
 
     subgraph L0["Слой 0: src/core (Python stdlib)"]
-        TY["types.py"]
+        TY["types.py + semantic_types.py"]
         CO["coords.py (norm 0..1000 <-> 1536x864)"]
         RI["ril_reader.py + ril_program.py"]
         GR["grammar.py + prompt.py"]
@@ -43,7 +45,7 @@ flowchart LR
         FS["failsafe.rs: evdev Double-Esc"]
     end
 
-    STT["stt/worker.py (CPU Silero VAD + GigaAM-v4)"]
+    STT["native/tinyasr-worker (CPU TinyASR + VAD; legacy: stt/worker.py)"]
     SHM[("/dev/shm/comp-use-bridge-<pid>/frame_XX.bmp")]
     BASALT["Basalt Server 127.0.0.1:8080 (Qwen4, media-cache: true)"]
 
@@ -52,10 +54,11 @@ flowchart LR
     CLI --> RL
     SE --> HI
     SE --> BA
-    SE --> WA
+    SE --> DE
     VO --> ST
     ST <-->|"stdin PCM / stdout NDJSON"| STT
-    WA <-->|"Unix socket NDJSON (<0.1 ms)"| NATIVE
+    ST <-->|"CPU ONNX (0 VRAM)"| SM
+    DE <-->|"Unix socket / TCP NDJSON (<0.1 ms)"| NATIVE
     SC --> BM --> SHM
     SHM -.->|"image_url: /dev/shm/...bmp"| BASALT
     BA <-->|"HTTP/SSE (x-session-conversations: 1)"| BASALT
@@ -67,7 +70,8 @@ flowchart LR
 ### Слой 0 — `src/core/` (чистый Python stdlib, 0 внешних зависимостей)
 | Файл | Назначение |
 | --- | --- |
-| `types.py` | Frozen slotted модели: `MonitorGeometry`, `LetterboxSpec`, `LogicalPoint`, `RilEvent`/`RilText`/`RilBad`, `HarnessConfig` |
+| `types.py` | Frozen slotted модели: `MonitorGeometry`, `LetterboxSpec`, `LogicalPoint`, `RilEvent`/`RilText`/`RilBad`, `HarnessConfig` (`reasoning_budget_tokens = 512`) |
+| `semantic_types.py` | Типы и нормализатор семантического роутера (`GoalStatus`, `RouteDecision`, `SplitResult`, `RouteResult`, `normalize_split_words()`) |
 | `coords.py` | `COORD_MAX = 1000`, `compute_letterbox()`, `model_to_logical()`, `logical_to_model()`, `validate_step_coords()`, `check_pointer_ready()` |
 | `memory.py` | Модели 3-уровневой памяти (`BakedMemoryState`, `MemoryLedger`, `BakedEpisode`), санитизация и детерминированный `prefilter_hot_tail()` (фрагменты `type!"..."`, `No-effect actions:`, `Errors:`, `;note!`) |
 | `memory_distill.py` | Промпт дистиллятора, парсер JSON-патча и слияние/тримминг леджера и эпизодов |
@@ -88,13 +92,13 @@ flowchart LR
 | `basalt_proto.py` | `BasaltError`, `BasaltRequestOptions`, `BasaltDelta`, `parse_sse_line()`, `build_chat_payload()`, `event_to_delta()` |
 | `basalt.py` | Прямой async HTTP/1.1 keep-alive + SSE клиент к Basalt (`BasaltClient`) |
 | `basalt_log.py` | Read-only tailer `engine.log` (`BasaltEngineLogTailer`) и `TCP_NODELAY` |
-| `wayland_proto.py` | `UnixBridgeClient` и протокол `BridgeTransport` (sync-ответы + async push `abort`) |
-| `wayland_types.py` | `CapturedFrame`, `ExecResult`, `CLICK_BUTTONS`, `select_monitor()`, `wrap_exec_reply()` |
-| `wayland.py` | `WaylandAdapter` — `execute()` возвращает `ExecResult` напрямую, пробрасывает `held` на мышь |
-| `stt_text.py` | `Stabilizer`, `BargeInDetector`, `is_noise_utterance()`, `norm_word()` |
-| `stt_stream.py` | `ClauseChunker` (`feed_delta_parts()`/`flush_parts()` до форматирования `raw`), `classify_speech_intent()`, `SttLogger` |
-| `stt_router.py` | `STTRouter` — маршрутизация NDJSON-событий в barge-in, частичные тексты и интенты |
-| `stt.py` | `SttConfig`, `GigaAMWorker` — жизненный цикл CPU-подпроцесса `stt/worker.py` |
+| `desktop/` | Кроссплатформенный адаптер десктоп-моста (`types.py`, `transport.py`, `unix_client.py`, `tcp_client.py`, `adapter.py`, `factory.py`) |
+| `audio/` | Источники микрофона: `parec`/`ffmpeg` (`subprocess_source.py`) и Windows WASAPI (`windows_wasapi.py`) |
+| `stt/` | Реестр подключаемых STT-бэкендов (`registry.py`, `base.py`, `runner.py`, `backends/tinyasr.py`, `backends/gigaam.py`) |
+| `semantic/` | Опциональный CPU INT8 ONNX роутер (`config.py`, `onnx_predictor.py`, `async_worker.py` — 0 MB VRAM, graceful fallback в `committed`) |
+| `stt_text.py` | `Stabilizer`, `BargeInDetector` (с защитой предлогов `на`/`on`/`to`), `is_noise_utterance()`, `norm_word()` |
+| `stt_stream.py` | `ClauseChunker`, `classify_speech_intent()`, `SttLogger` (вкл. `open`/`tail` частичных текстов и `goal_route`) |
+| `stt_router.py` | `STTRouter` — потоковая маршрутизация NDJSON-событий в barge-in, `AsyncSemanticWorker`, выравнивание ревизий и интенты |
 | `perfetto.py` | Экспорт `trace.jsonl` в Chrome/Perfetto Trace Event JSON (`export_perfetto()`) |
 
 ### Слой 2 — `src/engine/`
@@ -104,13 +108,13 @@ flowchart LR
 | `history_compact.py` | Чистая 3-уровневая компакция (`full -> thumb 512x288 (144 tok) -> collapsed`), чистка `<think>` и эвикция |
 | `history.py` | `ConversationHistory` (append-only префикс, 3-ступенчатый эпохальный компакт с гистерезисом) |
 | `voice_prime.py` | `VoiceScreenPrimer` — спекулятивный захват и прогрев `media-cache`/KV (`max_tokens=1`) на `VAD speech_start` в idle |
-| `reasoning.py` | `BASALT_WRAP_UP`, `strip_wrap_up()`, Cyrillic-aware `estimate_tokens()`, `compress_reasoning()`, `prepare_turn_reasoning()` |
+| `reasoning.py` | `BASALT_WRAP_UP`, `strip_wrap_up()`, Cyrillic-aware `estimate_tokens()`, `compress_reasoning()`, `prepare_turn_reasoning()` (отбрасывает обрезанный по бюджету `BASALT_WRAP_UP` при коммите) |
 | `ports.py` | `DesktopPort`, `InferencePort`, `SessionHooks`, `TurnMetrics`, `TurnArtifactContext`, `TaskAccumulator`, `StreamState` |
 | `input_guard.py` | `BridgeInputGuard` — безопасный `release_all()` при interrupt, `timeout`, `max_turns` |
 | `gc_tracker.py` | `GcPauseTracker` — трекинг пауз `gc.callbacks` внутри `TurnTrace` |
 | `hud_format.py` | Русские подписи `describe_step()`, `extract_step_cursor()`, `extract_scroll_dir()`, `extract_message_prefix()` |
 | `hud_emit.py` | `TurnHudTracker` с нормализацией `LetterboxSpec` в `0..1000` и неблокирующие эмиттеры |
-| `settle.py` | `cancellable_sleep()`, `adjust_plan_for_elapsed()`, `extract_focus_point()`, `wait_for_settled_frame()` (двухрежимный polling: `first_change` с ROI fast-wakeup и `stabilize` для `scroll!`/`drag!`) |
+| `settle.py` | `cancellable_sleep()`, `adjust_plan_for_elapsed()`, `extract_focus_point()`, `wait_for_settled_frame()` (двухрежимный polling: `first_change` с fast-exit по `FAST_EXIT_DIFF_PCT = 0.03` и `stabilize` для `scroll!`/`drag!`) |
 | `pacer.py` | Единый `PacingProfile` + `ActionPacer` (`min_press_gap_ms=90`, анти-дубль `repeat_cooldown_ms=450`, матрица `SettlePlan`: `first_change` для кликов/клавиш/move/type, `stabilize` для `scroll!`/`drag!`) |
 | `memory_rebake.py` | `IdleMemoryManager` — VAD- и task-aware Level-2 warmup (`12 s`), двухветочный Level-3 ребейк (3A idle `60 s` / 3B hard debounce `4 s`, 2 свёрнутых хода хвоста, `DISTILL_MAX_TOKENS = 2048`) и аварийный клапан на 70% окна |
 | `turn_prep.py` | `StampState`, `validate_runtime_step()`, `build_turn_stamp()`, `build_history_turn()`, `record_stream_delta()`, `resolve_completion()`, `maybe_abort_loop()` |
@@ -120,11 +124,12 @@ flowchart LR
 ### Слой 3 — `src/app/`
 | Файл | Назначение |
 | --- | --- |
-| `config.py` | Stdlib-only загрузчик `config.toml` (`AppConfig`, `load_app_config()`, `format_shell_config()`, `--show-config`) |
+| `config.py` + `config_format.py` | Stdlib-only загрузчик `config.toml` с deep-merge `config.local.toml` (`AppConfig`, `load_app_config()`, `format_shell_config()`, `--show-config`) |
 | `cli_args.py` | `build_parser()`, `parse_cli_args()` (дефолты из `config.toml` + CLI overrides), `build_harness_config()` |
-| `cli.py` | Точки входа `run`, `chat`, `voice`, `look`, `trace` (`python -m app`) |
-| `voice.py` | `VoiceController` (потоковый `on_stream_chunk`), `build_voice_router()` (классификация интентов по чистому `e2e`) |
-| `dataset.py` | Фоновый `DatasetRecorder` и `TaskCaptureHandle` (`frames/turn_XXXX.png` + `dataset.jsonl`) |
+| `cli.py` + `cli_voice.py` | Точки входа `run`, `chat`, `voice`, `look`, `trace` (`python -m app`) и сборка голосового раннера |
+| `voice.py` + `voice_goal.py` | `VoiceController` (потоковый `on_stream_chunk`), `VoiceGoalTracker` (жизненный цикл целей через Head 2 с idle-сбросом и эвристическим fallback) |
+| `goal_store.py` | `SessionRunStore` и `GoalHandle` — единая структура сессии `runs/<ts>-<mode>/goals/<NNN>-<slug>/` |
+| `dataset.py` | Фоновый `DatasetRecorder` и `TaskCaptureHandle` (`frames/turn_XXXX.png` + `dataset.jsonl`, поддержка append) |
 | `runlog.py` | `AsyncLogSaver`, `LogSaveJob`, `make_run_dir()`, `write_run_files()` |
 | `hud_store.py` | `HudStateStore` — WS v1 авторитетная стейт-машина (мягкие голосовые переходы, сброс `cursor_visible`) |
 | `hud_server.py` | `HudServer` — неблокирующий loopback `aiohttp` WS-сервер |
@@ -138,11 +143,17 @@ flowchart LR
 | `shm.rs` | Хелпер `memfd_create` для `wl_shm` и загрузки XKB keymap |
 | `bmp.rs` | Fixed-point bilinear / 2x2 box-linear ресайз, чистый full-bleed 24-bit BGR BMP, 64-bit FNV-1a hash diff, монотонный `ShmRing` (96 файлов без переиспользования путей) |
 | `capture.rs` | Постоянный `zwlr_screencopy_manager_v1` + `wl_shm`; сигнатура дедупликации `(hash, w, h, cursor_canvas)` гарантирует обновление красного `+` при клике/наведении на статичный UI |
-| `pointer.rs` | Постоянный `zwlr_virtual_pointer_v1` с парковкой/возвратом пользовательского курсора (старый встроенный курсор-оверлей удалён) |
+| `pointer.rs` | Постоянный `zwlr_virtual_pointer_v1` с политиками курсора `direct` (по умолчанию) / `task` / `action` |
 | `keyboard.rs` | Постоянный `zwp_virtual_keyboard_v1` с **2-групповой XKB-раскладкой (`US` + `RU`)**, `KeyTiming`, `with_held_mods()` для модификаторов мыши и динамическим слотом `evdev 195` |
 | `hud_sync.rs` | RAII-клиент скрытия `comp-use-hud` на время `screencopy` |
 | `failsafe.rs` | Фоновый `evdev` поток **Double-Esc** (`2× KEY_ESC` за `450 мс`, фильтрация виртуальных клавиатур) |
 | `main.rs` | Unix-сокет, event loop, graceful shutdown и автоочистка `/dev/shm` |
+
+### Нативный STT-воркер — `native/tinyasr-worker/src/` (Rust, CPU-only, 0 MB VRAM)
+| Файл | Назначение |
+| --- | --- |
+| `main.rs` | Потоковый stdin PCM / stdout NDJSON воркер (совместимый протокол с `src/adapters/stt/`) |
+| `pipeline.rs` | `TinyASR` (`en-ru-uk`) + `Silero VAD` + `tinylid` + neural EOU, ранний probe коротких слов (`"Стоп!"`) и поля `open`/`tail` в `partial` событиях |
 
 ### Нативный HUD — `native/hud-overlay/src/` (Rust, pure CPU, 0 MB VRAM)
 | Файл | Назначение |
@@ -186,7 +197,7 @@ flowchart LR
 ### 4. Fail-safe и голосовой barge-in
 - Угол экрана `(0, 0)` полностью убран.
 - `failsafe.rs` слушает физические клавиатуры через `/dev/input/event*` (исключая `BUS_VIRTUAL` и имена с `virtual`/`ydotool`/`comp-use`). Два нажатия `KEY_ESC` за `450 мс` мгновенно выполняют `release_all()` внутри демона и пушат `{"event":"abort","reason":"double_esc"}` в Python.
-- `stt/worker.py` работает строго на CPU (`CUDA_VISIBLE_DEVICES=""` до импорта `torch`/`onnxruntime`), чтобы вся 12 GB VRAM оставалась Basalt. `BargeInDetector` срабатывает один раз на фразу по словам `стоп`/`отмена`/`хватит`/`стой`.
+- `native/tinyasr-worker` работает строго на CPU (основной STT, `0 MB` VRAM). Легаси `stt/worker.py` (GigaAM-v4) также работает строго на CPU (`CUDA_VISIBLE_DEVICES=""` до импорта `torch`/`onnxruntime`). `BargeInDetector` срабатывает один раз на фразу по словам `стоп`/`отмена`/`хватит`/`стой`.
 - `VoiceController` дожидается завершения прерванной задачи перед стартом следующей или перед `reset()` и перехватывает все исключения без утечек `Task exception was never retrieved`.
 
 ### 5. KV-cache и 3-уровневая память Basalt

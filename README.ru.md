@@ -51,7 +51,7 @@ KV-cache hit: 84.4% (317,183 / 375,795 токенов)
 | **CPU** | AMD Ryzen 5 7500F (12 потоков) |
 | **RAM** | 32 GB (`30.95 GiB`) |
 | **OS / WM** | CachyOS (Linux `7.4.0-5-cachyos`) · Hyprland `0.57.2` (Wayland) *(также поддерживается Windows 10/11)* |
-| **STT (опционально)** | CPU-only [GigaAM-v4](https://github.com/salute-developers/GigaAM) ONNX + [Silero VAD](https://github.com/snakers4/silero-vad) (`0 MB` VRAM) |
+| **STT (опционально)** | CPU-only нативный Rust [TinyASR](https://github.com/dkaraush/tinyasr) (`en-ru-uk`, Silero VAD, `tinylid`, neural EOU, `0 MB` VRAM); опционально CPU ONNX `mmBERT-small` семантический роутер (`0 MB` VRAM) и легаси [GigaAM-v4](https://github.com/salute-developers/GigaAM) (`--with-gigaam`) |
 
 ## Установка
 
@@ -59,9 +59,11 @@ KV-cache hit: 84.4% (317,183 / 375,795 токенов)
 
 #### Общие (Linux и Windows)
 - **Python 3.12+**
-- **Rust** (`rustup` / `cargo`) — для сборки `bridge-core`, платформенного моста (`wayland-bridge` или `windows-bridge`) и `comp-use-hud`.
+- **Rust** (`rustup` / `cargo`) — для сборки `bridge-core`, платформенного моста (`wayland-bridge` или `windows-bridge`), `tinyasr-worker` и `comp-use-hud`.
 - Внешний **[Basalt](https://github.com/jesdga95/basalt)** + веса **Qwen4** (`.basalt`).
-- *(Опционально, голосовой режим)* ONNX-веса **GigaAM-v4** в `stt/models/gigaam-v4-320ms/`.
+- *(Опционально, голосовой режим)* веса **TinyASR** (`en-ru-uk.tzf`, `silero_vad.onnx`, опционально `tinylid.bin`) в `stt/models/tinyasr/`.
+- *(Опционально, потоковая семантическая нарезка и роутинг целей)* `model_int8.onnx` + `tokenizer.json` в `stt/models/semantic-router/` (или обучение локально через `stt/train/train_router.py`; без весов автоматически откатывается в `committed`).
+- *(Опционально, легаси STT)* ONNX-веса **GigaAM-v4** в `stt/models/gigaam-v4-320ms/` (ставится только с `--with-gigaam` / `-WithGigaam`).
 
 #### Linux (Hyprland / Wayland)
 - Wayland-композитор с протоколами `zwlr_screencopy_manager_v1`, `zwlr_virtual_pointer_v1`, `zwp_virtual_keyboard_v1` и `zwlr_layer_shell_v1`.
@@ -83,24 +85,27 @@ cd comp-use
 **Linux (Hyprland / Wayland):**
 
 ```bash
-./install.sh               # .venv (aiohttp) + Rust-бинарники + CPU-only STT (stt/.venv)
-./install.sh --skip-stt    # пропустить установку CPU-only GigaAM-v4 + Silero VAD
+./install.sh                  # .venv (aiohttp) + wayland-bridge + tinyasr-worker + comp-use-hud
+./install.sh --with-semantic  # также поставить CPU ONNX зависимости для семантического роутера
+./install.sh --with-gigaam    # также поставить легаси CPU-only GigaAM-v4 + Silero VAD (stt/.venv)
 # Дополнительно: --skip-hud | --skip-rust
 ```
 
 **Windows 10/11 (PowerShell):**
 
 ```powershell
-.\install.ps1              # .venv (aiohttp, sounddevice) + windows-bridge.exe + comp-use-hud.exe + CPU-only STT
-.\install.ps1 -SkipStt     # пропустить установку CPU-only GigaAM-v4 + Silero VAD
+.\install.ps1                 # .venv (aiohttp, sounddevice) + windows-bridge.exe + tinyasr-worker.exe + comp-use-hud.exe
+.\install.ps1 -WithSemantic   # также поставить CPU ONNX зависимости для семантического роутера
+.\install.ps1 -WithGigaam     # также поставить легаси CPU-only GigaAM-v4 + Silero VAD (stt/.venv)
 # Дополнительно: -SkipHud | -SkipRust
 ```
 
 > **Настройка:** укажи пути `[basalt].dir` / `[basalt].config` (или `[basalt].url`) в [config.toml](config.toml).
-> Чтобы не тащить локальные пути в git, можно создать `config.local.toml` (он в `.gitignore`) — `./start.sh` и `.\start.ps1` подхватывают его автоматически (переопределяется через `--config <path>`).
+> Чтобы не тащить локальные пути в git, вынеси только нужные переопределения в `config.local.toml` (он в `.gitignore`) — `./start.sh` и `.\start.ps1` делают **deep-merge** поверх `config.toml` автоматически (переопределяется через `--config <path>`).
 > На Windows при необходимости укажи директории с CUDA 13 DLL в `[basalt].extra_path = [...]`.
 > Для сохранения профиля MoE expert-cache между перезапусками Basalt добавь `"expert-profile-save": "/path/to/qwen4-cua.prof"` в свой `basalt_config.json` (убедившись, что родительская папка существует).
-> Для голосового режима положи ONNX-веса `gigaam-v4-320ms` в `stt/models/gigaam-v4-320ms/` (меняется через `[stt].model_dir`).
+> Для голосового режима положи `en-ru-uk.tzf`, `silero_vad.onnx` и опционально `tinylid.bin` в `stt/models/tinyasr/` (меняется через `[stt.tinyasr].model_dir`).
+> Если включаешь легаси-бэкенд GigaAM-v4 (`--with-gigaam` / `-WithGigaam`), выставь `backend = "gigaam"` в `[stt]` и положи веса в `stt/models/gigaam-v4-320ms/`.
 
 ## Запуск
 
@@ -110,7 +115,7 @@ cd comp-use
 ./start.sh                                 # запуск с параметрами из config.toml (или config.local.toml)
 ./start.sh --show-config                   # показать эффективный конфиг
 ./start.sh --look                          # тест захвата экрана и геометрии мониторов
-./start.sh --voice --dry-run               # тест CPU GigaAM-v4 STT + микрофона без Basalt/HUD
+./start.sh --voice --dry-run               # тест CPU TinyASR STT + микрофона без Basalt/HUD
 ./start.sh --chat --monitor DP-1           # текстовый чат (общая KV-сессия)
 ./start.sh --voice --monitor DP-1 --hud    # голосовой режим + Rust HUD-оверлей
 ./start.sh "Open terminal and run htop"    # выполнить одну задачу
@@ -123,7 +128,7 @@ cd comp-use
 .\start.ps1                                # запуск с параметрами из config.toml (или config.local.toml)
 .\start.ps1 --show-config                  # показать итоговый конфиг
 .\start.ps1 --look                         # тест захвата DXGI/GDI и геометрии (scale=1.0, реальный DPI в dpi_scale)
-.\start.ps1 --voice --dry-run              # тест CPU GigaAM-v4 + WASAPI микрофона (auto_convert=True) без Basalt/HUD
+.\start.ps1 --voice --dry-run              # тест CPU TinyASR + WASAPI микрофона (auto_convert=True) без Basalt/HUD
 .\start.ps1 --chat                         # интерактивный чат (автостарт Basalt с [basalt].extra_path)
 .\start.ps1 --voice --hud                  # голосовой режим + Win32 click-through HUD (WDA_EXCLUDEFROMCAPTURE)
 .\start.ps1 "Open Notepad and type hello"  # выполнить одну задачу
@@ -158,23 +163,24 @@ Basalt (Qwen4-35B-A3B, 1536×864 = 1296 ViT-токенов, NVFP4 KV-кэш)
 ```
 
 - **Нативные координаты (`0..1000 × 0..1000`)** на полном кадре `1536×864` (`48×27` ViT-токенов, 0% ресемплинга в Basalt).
-- **3-уровневая память KV/image-кэша:** append-only префикс между быстрыми задачами, эпохальная компакция каждые 10 картинок, фоновый warmup хвоста и LLM-ребейк, чтобы длинные сессии не тормозили на 12 GB VRAM.
+- **3-уровневая память KV/image-кэша и превью:** append-only префикс между быстрыми задачами, 3-уровневая деградация картинок (`full -> 512×288 thumb -> collapsed`), VAD screen priming на старте речи, эпохальная компакция каждые 10 картинок, фоновый warmup хвоста и LLM-ребейк, чтобы длинные сессии не тормозили на 12 GB VRAM.
+- **Единая структура логов:** сессии пишутся в `runs/<ts>-<mode>/session.json`, `stt.jsonl` и подпапки целей `goals/<NNN>-<slug>/` (`goal.json`, `turns.jsonl`, `trace.jsonl`, `dataset.jsonl`, `frames/`).
+- **Политика курсора:** по умолчанию на Hyprland включён `cursor_park = "direct"` (перемещает реальный курсор и сохраняет hover); доступны также режимы `"task"` и `"action"`.
 - **Чистый Rust HUD (`native/hud-overlay`):** опциональный CPU-оверлей (`tiny-skia` + `cosmic-text`, 0 MB VRAM) — Wayland layer-shell на Linux и Win32 click-through (`WDA_EXCLUDEFROMCAPTURE`) на Windows — с курсором, статусом и капсулой речи по WebSocket v1.
-- **Строго CPU STT (`stt/worker.py`):** `CUDA_VISIBLE_DEVICES=""` ставится до импорта `torch`/`onnxruntime`, чтобы вся память 12 GB VRAM оставалась под Basalt. Аудио работает через `parec` на Linux и WASAPI (`sounddevice`) на Windows.
+- **Строго CPU-голосовой пайплайн (`0 MB` VRAM):** основной потоковый STT работает в нативном Rust (`native/tinyasr-worker`: TinyASR `en-ru-uk` + Silero VAD + `tinylid` + neural EOU). Опциональный двуглавый `mmBERT-small` INT8 ONNX роутер (`src/adapters/semantic/`) режет фразы и разделяет цели на CPU (без весов автоматически откатывается в `committed`). Легаси Python-воркер `stt/worker.py` (GigaAM-v4) ставит `CUDA_VISIBLE_DEVICES=""` до импорта `torch`/`onnxruntime`. Аудио работает через `parec` на Linux и WASAPI (`sounddevice`) на Windows.
 
 Подробнее: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Проверка качества
 
 ```bash
-./check.py          # Linux: все 11 гейтов (ruff, basedpyright, vulture, shellcheck, AST/arch guard, конфиги, тесты, rust bridge-core/wayland-bridge/comp-use-hud)
+./check.py          # Linux: все 12 гейтов (ruff, basedpyright, vulture, shellcheck, AST/arch guard, конфиги, тесты, rust bridge-core/wayland-bridge/tinyasr-worker/comp-use-hud)
 python check.py     # Windows: те же гейты (shellcheck пропускается; проверяется windows-bridge)
 ./check.py --fix    # автофикс ruff lint/format + повторный прогон
 ```
 
 ## Известные ограничения
 
-- `native/wayland-bridge` сейчас возвращает пользовательский курсор сразу после каждого клика (`restore_user_cursor()`), что может мешать hover-чувствительным приложениям вроде Blender (хоткеи в 3D Viewport, контекстные меню ПКМ и выделение объектов).
 - **Windows UIPI:** без прав администратора `windows-bridge.exe` не может отправлять `SendInput` и получать события LL-хуков (`WH_KEYBOARD_LL`/`WH_MOUSE_LL`), когда в фокусе elevated-окно (Диспетчер задач, Admin PowerShell, UAC).
 
 ## Лицензия

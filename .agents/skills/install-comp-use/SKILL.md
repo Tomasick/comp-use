@@ -3,8 +3,8 @@ name: install-comp-use
 description: >-
   Install, configure, and verify comp-use on Linux (Hyprland/Wayland) or
   Windows 10/11. Use when setting up the repository, wiring external Basalt
-  and Qwen4 weights, installing optional CPU-only GigaAM-v4 STT, or diagnosing
-  install/startup failures.
+  and Qwen4 weights, configuring TinyASR / optional semantic router / legacy
+  GigaAM-v4 STT, or diagnosing install/startup failures.
 ---
 
 # Installing `comp-use`
@@ -13,9 +13,11 @@ Runbook for bringing `comp-use` from a fresh clone to a verified local setup on 
 
 ## What Is Bundled vs External
 
-- **Bundled:** Python harness (`src/`), Rust desktop bridges (`native/wayland-bridge`, `native/windows-bridge`, shared `native/bridge-core`), optional Rust HUD (`native/hud-overlay`), CPU STT worker (`stt/worker.py`), and template configs (`config.toml`, `basalt/basalt_config.json`).
-- **External (user-provided):** **Basalt** inference engine + **Qwen4** `.basalt` weights (must be running or reachable via `config.toml`).
-- **Optional (voice mode only):** **GigaAM-v4** ONNX weights in `stt/models/gigaam-v4-320ms/`.
+- **Bundled:** Python harness (`src/`), Rust desktop bridges (`native/wayland-bridge`, `native/windows-bridge`, shared `native/bridge-core`), native Rust CPU STT worker (`native/tinyasr-worker`), optional Rust HUD (`native/hud-overlay`), legacy CPU STT worker (`stt/worker.py`), and template configs (`config.toml`, `basalt/basalt_config.json`).
+- **External (user-provided):** **Basalt** inference engine + **Qwen4** `.basalt` weights (must be running or reachable via `config.toml` / `config.local.toml`).
+- **Optional (voice mode):** **TinyASR** weights (`en-ru-uk.tzf`, `silero_vad.onnx`, optional `tinylid.bin`) in `stt/models/tinyasr/`.
+- **Optional (semantic STT router):** `model_int8.onnx` + `tokenizer.json` in `stt/models/semantic-router/`.
+- **Optional (legacy STT):** **GigaAM-v4** ONNX weights in `stt/models/gigaam-v4-320ms/` (installed only with `--with-gigaam` / `-WithGigaam`).
 
 ---
 
@@ -42,21 +44,21 @@ Run the OS-matching installer from the repository root:
 
 - **Linux:**
   ```bash
-  ./install.sh               # .venv (aiohttp) + Rust binaries + CPU-only STT (stt/.venv)
-  # Optional flags: --skip-stt | --skip-hud | --skip-rust
+  ./install.sh                  # .venv (aiohttp) + wayland-bridge + tinyasr-worker + comp-use-hud
+  # Optional flags: --with-semantic | --with-gigaam | --skip-hud | --skip-rust
   ```
 - **Windows (PowerShell):**
   ```powershell
-  .\install.ps1              # .venv (aiohttp, sounddevice) + windows-bridge.exe + comp-use-hud.exe + CPU-only STT
-  # Optional flags: -SkipStt | -SkipHud | -SkipRust
+  .\install.ps1                 # .venv (aiohttp, sounddevice) + windows-bridge.exe + tinyasr-worker.exe + comp-use-hud.exe
+  # Optional flags: -WithSemantic | -WithGigaam | -SkipHud | -SkipRust
   ```
 
-> **VRAM guardrail:** `stt/.venv` MUST install **CPU-only** PyTorch (`--index-url https://download.pytorch.org/whl/cpu`; pinned `torch>=2.6,<2.10` `torchaudio>=2.6,<2.10` on Windows). Never let `pip`/`uv` replace it with a CUDA wheel — all 12 GB VRAM must stay free for Basalt.
+> **VRAM guardrail:** When `--with-gigaam` / `-WithGigaam` is used, `stt/.venv` MUST install **CPU-only** PyTorch (`--index-url https://download.pytorch.org/whl/cpu`; pinned `torch>=2.6,<2.10` `torchaudio>=2.6,<2.10` on Windows). Never let `pip`/`uv` replace it with a CUDA wheel — all 12 GB VRAM must stay free for Basalt.
 
 **Completion criterion:**
-- `.venv` exists with core dependencies installed.
-- Release binaries built with `RUSTFLAGS="-D warnings"` and exit code `0` (`wayland-bridge` or `windows-bridge.exe`, plus `comp-use-hud` unless skipped).
-- `stt/.venv` exists unless STT was explicitly skipped.
+- `.venv` exists with core dependencies installed (plus CPU ONNX semantic deps if requested).
+- Release binaries built with `RUSTFLAGS="-D warnings"` and exit code `0` (`wayland-bridge` or `windows-bridge.exe`, `tinyasr-worker`, plus `comp-use-hud` unless skipped).
+- `stt/.venv` exists if `--with-gigaam` / `-WithGigaam` was explicitly requested.
 
 ---
 
@@ -78,14 +80,15 @@ Run the OS-matching installer from the repository root:
 
 ---
 
-## Step 4 — Optional Voice Mode (CPU GigaAM-v4 STT)
+## Step 4 — Optional Voice Mode (TinyASR / Semantic Router / Legacy GigaAM-v4)
 
 Skip this step if the user only needs `--chat` / single-task mode.
 
-- Confirm `gigaam-v4-320ms` ONNX weights exist in `stt/models/gigaam-v4-320ms/` (or update `[stt].model_dir` in `config.toml`).
-- Keep `[stt].python = "auto"` so the launcher selects the OS-appropriate `stt/.venv` Python automatically.
+- **Primary STT (`backend = "tinyasr"`):** confirm `en-ru-uk.tzf`, `silero_vad.onnx`, and optional `tinylid.bin` exist in `stt/models/tinyasr/` (or update `[stt.tinyasr].model_dir`).
+- **Optional semantic router (`stream_split = "semantic"`):** confirm `model_int8.onnx` + `tokenizer.json` exist in `stt/models/semantic-router/` (otherwise the app falls back cleanly to `"committed"`).
+- **Optional legacy GigaAM-v4 (`--with-gigaam` / `-WithGigaam`):** set `backend = "gigaam"`, place weights in `stt/models/gigaam-v4-320ms/`, and keep `[stt.gigaam].python = "auto"`.
 
-**Completion criterion:** Configured `[stt].model_dir` exists on disk, or voice mode is explicitly deferred.
+**Completion criterion:** Configured `[stt.tinyasr].model_dir` (or `[stt.gigaam].model_dir`) exists on disk, or voice mode is explicitly deferred.
 
 ---
 
