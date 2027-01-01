@@ -84,25 +84,30 @@ class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(probes, 2)
 
     def test_config_and_cli_parse_new_session_options(self) -> None:
-        app_cfg = load_app_config()
-        self.assertEqual((app_cfg.thumb_w, app_cfg.thumb_h), (512, 288))
-        self.assertTrue(app_cfg.voice_prime)
-        self.assertEqual(app_cfg.cursor_park, "action")
-        self.assertEqual(app_cfg.windows_click_mode, "mouse")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "test.toml"
+            cfg_file.write_text("", encoding="utf-8")
+            app_cfg = load_app_config(cfg_file)
+            self.assertEqual((app_cfg.thumb_w, app_cfg.thumb_h), (512, 288))
+            self.assertTrue(app_cfg.voice_prime)
+            self.assertEqual(app_cfg.cursor_park, "action")
+            self.assertEqual(app_cfg.windows_click_mode, "mouse")
 
-        args = parse_cli_args(
-            [
-                "chat",
-                "--no-thumbs",
-                "--no-voice-prime",
-                "--cursor-park",
-                "task",
-                "--windows-click",
-                "pen",
-            ]
-        )
-        hcfg = build_harness_config(args)
-        self.assertEqual((hcfg.thumb_w, hcfg.thumb_h), (0, 0))
+            args = parse_cli_args(
+                [
+                    "chat",
+                    "--config",
+                    str(cfg_file),
+                    "--no-thumbs",
+                    "--no-voice-prime",
+                    "--cursor-park",
+                    "task",
+                    "--windows-click",
+                    "pen",
+                ]
+            )
+            hcfg = build_harness_config(args)
+            self.assertEqual((hcfg.thumb_w, hcfg.thumb_h), (0, 0))
         self.assertFalse(hcfg.voice_prime)
         self.assertEqual(hcfg.cursor_park, "task")
         self.assertEqual(hcfg.windows_click_mode, "pen")

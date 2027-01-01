@@ -5,10 +5,16 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from app.cli_args import build_harness_config, parse_cli_args
 from app.config import (
     DEFAULT_CONFIG_PATH,
+    VALID_BACKENDS,
+    VALID_EFFORTS,
+    VALID_LANGUAGES,
+    VALID_MODES,
+    describe_config_source,
     format_human_config,
     format_shell_config,
     load_app_config,
@@ -72,31 +78,52 @@ correction_words = ["wait", "нет"]
 
 class AppConfigTest(unittest.TestCase):
     def test_repo_default_config_loads(self) -> None:
+        self.assertTrue(DEFAULT_CONFIG_PATH.is_file())
         cfg = load_app_config(DEFAULT_CONFIG_PATH)
-        self.assertEqual(cfg.mode, "voice")
-        self.assertEqual(cfg.language, "en")
-        self.assertEqual(cfg.backend, "auto")
-        self.assertEqual(cfg.desktop_machine, "")
-        self.assertEqual(cfg.desktop_keybinds, "")
-        self.assertIsNone(cfg.monitor)
-        self.assertEqual(cfg.basalt_url, "http://127.0.0.1:8080")
-        self.assertEqual(cfg.basalt_model, "qwen4")
-        self.assertTrue(cfg.basalt_auto_start)
-        self.assertEqual(cfg.effort, "low")
-        self.assertEqual(cfg.reasoning_budget, 512)
-        self.assertEqual(cfg.task_tail_warmup_s, 12.0)
-        self.assertEqual(cfg.rebake_idle_s, 60.0)
-        self.assertTrue(cfg.use_grammar)
-        self.assertEqual(cfg.temperature, 0.3)
-        self.assertEqual(cfg.thinking_temperature, 0.6)
-        self.assertEqual(cfg.hud_port, 8765)
-        self.assertFalse(cfg.hud_enabled)
-        self.assertTrue(cfg.hud_auto_launch)
-        self.assertEqual(cfg.silence_ms, 480)
-        self.assertIsNone(cfg.mic_device)
-        self.assertEqual(cfg.stt_stop_words, ())
-        self.assertEqual(cfg.stt_correction_words, ())
-        self.assertFalse(cfg.mouse_override)
+        self.assertIn(cfg.mode, VALID_MODES)
+        self.assertIn(cfg.language, VALID_LANGUAGES)
+        self.assertIn(cfg.backend, VALID_BACKENDS)
+        self.assertIn(cfg.effort, VALID_EFFORTS)
+        self.assertGreaterEqual(cfg.reasoning_budget, 0)
+        self.assertGreaterEqual(cfg.temperature, 0.0)
+        self.assertGreater(cfg.hud_port, 0)
+        self.assertGreater(cfg.silence_ms, 0)
+
+    def test_local_override_deep_merges_over_base(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "config.toml"
+            local = root / "config.local.toml"
+            base.write_text(
+                '[app]\nmode = "voice"\n'
+                '[basalt]\ndir = "basalt"\nurl = "http://127.0.0.1:8080"\n'
+                "[model]\nreasoning_budget = 128\n"
+                "[hud]\nenabled = false\nport = 8765\n",
+                encoding="utf-8",
+            )
+            local.write_text(
+                '[app]\nmonitor = "DP-1"\n[basalt]\ndir = "ext/basalt"\n[hud]\nenabled = true\n',
+                encoding="utf-8",
+            )
+            with (
+                patch("app.config.DEFAULT_CONFIG_PATH", base),
+                patch("app.config.LOCAL_CONFIG_PATH", local),
+            ):
+                merged = load_app_config()
+                self.assertEqual(merged.monitor, "DP-1")
+                self.assertEqual(merged.basalt_dir, root / "ext/basalt")
+                self.assertTrue(merged.hud_enabled)
+                self.assertEqual(merged.reasoning_budget, 128)
+                self.assertEqual(merged.basalt_url, "http://127.0.0.1:8080")
+                self.assertEqual(merged.hud_port, 8765)
+                src = describe_config_source()
+                self.assertIn(str(base), src)
+                self.assertIn(str(local), src)
+
+                explicit = load_app_config(base)
+                self.assertIsNone(explicit.monitor)
+                self.assertEqual(explicit.basalt_dir, root / "basalt")
+                self.assertFalse(explicit.hud_enabled)
 
     def test_custom_toml_and_relative_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

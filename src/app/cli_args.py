@@ -84,6 +84,9 @@ def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
 
 
 def _add_voice_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
+    parser.add_argument("--stt-backend", choices=("gigaam", "tinyasr"), default=cfg.stt_backend)
+    parser.add_argument("--stt-bin", type=Path, default=cfg.stt_bin)
+    parser.add_argument("--stt-lang", default=cfg.stt_lang)
     parser.add_argument("--stt-python", type=Path, default=cfg.stt_python)
     parser.add_argument("--stt-script", type=Path, default=cfg.stt_script)
     parser.add_argument("--stt-model-dir", type=Path, default=cfg.stt_model_dir)

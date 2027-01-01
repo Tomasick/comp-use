@@ -24,13 +24,14 @@ class SessionLoopAndSamplingTest(unittest.IsolatedAsyncioTestCase):
             presence_penalty=0.05,
             repetition_penalty=1.02,
             penalty_last_n=96,
+            reasoning_budget_tokens=160,
             settle_ms=0,
         )
         await AgentSession(desktop, inference, config=cfg).run_task("Check options")
         opts = inference.options[0]
         self.assertEqual(
             (opts.effort, opts.temperature, opts.max_tokens, opts.reasoning_budget_tokens),
-            ("low", 0.35, 1024, 512),
+            ("low", 0.35, 1024, 160),
         )
         self.assertEqual(
             (

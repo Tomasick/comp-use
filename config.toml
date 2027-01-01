@@ -65,7 +65,7 @@ extra_path = []
 effort = "low"
 
 # Maximum reasoning token budget per turn when effort != "off" (0 disables the cap).
-reasoning_budget = 512
+reasoning_budget = 128
 
 # Enforce UTF-8 GBNF grammar for RIL action output (recommended for reliability).
 use_grammar = true
@@ -128,6 +128,10 @@ port = 8765
 show_reasoning = false
 
 [stt]
+# STT backend: "gigaam" (CPU GigaAM-v4 ONNX) | "tinyasr" (native Rust TinyASR).
+backend = "gigaam"
+lang = "ru"
+
 # CPU-only GigaAM-v4 + Silero VAD worker paths ("auto" selects venv Python for current OS).
 python = "auto"
 script = "stt/worker.py"

@@ -101,6 +101,23 @@ class SttAdapterTest(unittest.TestCase):
         )
         self.assertEqual(file_worker.build_audio_cmd()[0], "ffmpeg")
 
+    def test_tinyasr_worker_command_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin, fake_dir = root / "tinyasr-worker", root / "tinyasr"
+            fake_bin.write_bytes(b"")
+            fake_dir.mkdir()
+            p, s = Path("u"), Path("u.py")
+            w = GigaAMWorker(SttConfig(p, s, fake_dir, backend="tinyasr", worker_bin=fake_bin))
+            self.assertEqual(
+                w.build_worker_cmd()[:3], [str(fake_bin), "--model-dir", str(fake_dir)]
+            )
+            self.assertIn("ru", w.build_worker_cmd())
+            w._validate_paths()
+            miss = GigaAMWorker(SttConfig(p, s, fake_dir, backend="tinyasr", worker_bin=root / "x"))
+            with self.assertRaises(FileNotFoundError):
+                miss._validate_paths()
+
     def test_streaming_clause_dispatch_and_tail_dedup(self) -> None:
         chunks: list[tuple[str, bool]] = []
         router = STTRouter()

@@ -91,14 +91,14 @@ class AppLayerTest(unittest.IsolatedAsyncioTestCase):
                 result,
                 monitor_name="DP-1",
                 session_id="cua-test",
-                config=HarnessConfig(effort="low", temperature=0.3),
+                config=HarnessConfig(effort="low", temperature=0.3, reasoning_budget_tokens=96),
             )
             data = json.loads((out / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(data["cache_hit_pct"], 50.0)
             self.assertEqual(data["avg_ttft_ms"], 75.0)
             self.assertEqual(data["effort"], "low")
             self.assertEqual(data["temperature"], 0.3)
-            self.assertEqual(data["reasoning_budget_tokens"], 512)
+            self.assertEqual(data["reasoning_budget_tokens"], 96)
             turns = (out / "turns.jsonl").read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(turns), 2)
 

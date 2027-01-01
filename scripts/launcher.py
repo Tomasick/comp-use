@@ -17,8 +17,8 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from app.config import (  # noqa: E402  # adds src/ to sys.path
-    DEFAULT_CONFIG_PATH,
     AppConfig,
+    describe_config_source,
     format_human_config,
     load_app_config,
 )
@@ -81,11 +81,6 @@ def _start_basalt(cfg: AppConfig) -> subprocess.Popen[bytes] | None:
     return None
 
 
-def _default_config_path() -> Path:
-    local = ROOT / "config.local.toml"
-    return local if local.is_file() else DEFAULT_CONFIG_PATH
-
-
 _VALUE_FLAGS: frozenset[str] = frozenset(
     {
         "--backend",
@@ -124,8 +119,11 @@ _VALUE_FLAGS: frozenset[str] = frozenset(
 )
 
 
-def _parse_launcher_args(argv: list[str]) -> tuple[Path, bool, str | None, str | None, list[str]]:
-    cfg_path, show_config = _default_config_path(), False
+def _parse_launcher_args(
+    argv: list[str],
+) -> tuple[Path | None, bool, str | None, str | None, list[str]]:
+    cfg_path: Path | None = None
+    show_config = False
     mode: str | None = None
     task: str | None = None
     extra: list[str] = []
@@ -173,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg_path, show_config, mode_override, task, extra = _parse_launcher_args(raw_args)
     cfg = load_app_config(cfg_path)
     if show_config:
-        print(format_human_config(cfg, cfg_path.resolve()))
+        print(format_human_config(cfg, describe_config_source(cfg_path)))
         return 0
     mode = mode_override or cfg.mode
     dry_run = "--dry-run" in extra
@@ -196,7 +194,9 @@ def main(argv: list[str] | None = None) -> int:
         app_cmd = [sys.executable, "-m", "app", mode]
         if mode == "run" and task is not None:
             app_cmd.append(task)
-        app_cmd.extend(["--config", str(cfg_path), *extra])
+        if cfg_path is not None:
+            app_cmd.extend(["--config", str(cfg_path)])
+        app_cmd.extend(extra)
         env = {**os.environ, "PYTHONPATH": SRC_DIR, "PYTHONUTF8": "1"}
         return subprocess.call(app_cmd, env=env)
     finally:

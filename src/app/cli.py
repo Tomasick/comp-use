@@ -220,6 +220,9 @@ def _make_worker(args: argparse.Namespace) -> GigaAMWorker:
             silence_ms=args.silence_ms,
             audio_path=args.audio,
             source=args.mic_device,
+            backend=args.stt_backend,
+            worker_bin=args.stt_bin,
+            lang=args.stt_lang,
         )
     )
 

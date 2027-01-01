@@ -16,10 +16,7 @@ BRIDGE_BIN="$ROOT/native/target/release/wayland-bridge"
 [[ -x "$BRIDGE_BIN" ]] || BRIDGE_BIN="$ROOT/native/wayland-bridge/target/release/wayland-bridge"
 HUD_BIN="$ROOT/native/target/release/comp-use-hud"
 [[ -x "$HUD_BIN" ]] || HUD_BIN="$ROOT/native/hud-overlay/target/release/comp-use-hud"
-CONFIG_FILE="$ROOT/config.toml"
-if [[ -f "$ROOT/config.local.toml" ]]; then
-  CONFIG_FILE="$ROOT/config.local.toml"
-fi
+CONFIG_FILE=""
 SHOW_CONFIG=0
 DO_INSTALL=0
 DRY_RUN=0
@@ -141,8 +138,13 @@ done
 
 SYS_PYTHON="$(command -v python3)"
 
+CFG_ARGS=()
+if [[ -n "$CONFIG_FILE" ]]; then
+  CFG_ARGS=(--config "$CONFIG_FILE")
+fi
+
 if [[ "$SHOW_CONFIG" -eq 1 ]]; then
-  PYTHONPATH="$ROOT/src" "$SYS_PYTHON" -m app.config --config "$CONFIG_FILE"
+  PYTHONPATH="$ROOT/src" "$SYS_PYTHON" -m app.config ${CFG_ARGS[@]+"${CFG_ARGS[@]}"}
   exit 0
 fi
 
@@ -173,7 +175,7 @@ while IFS='=' read -r key val; do
     hud_auto_launch) CFG_HUD_AUTO_LAUNCH="$val" ;;
     hud_port) CFG_HUD_PORT="$val" ;;
   esac
-done < <(PYTHONPATH="$ROOT/src" "$SYS_PYTHON" -m app.config --config "$CONFIG_FILE" --shell)
+done < <(PYTHONPATH="$ROOT/src" "$SYS_PYTHON" -m app.config ${CFG_ARGS[@]+"${CFG_ARGS[@]}"} --shell)
 
 MODE="${MODE_OVERRIDE:-$CFG_MODE}"
 MONITOR="${MONITOR_OVERRIDE:-$CFG_MONITOR}"
@@ -220,7 +222,7 @@ if [[ "$DRY_RUN" -eq 0 && "$MODE" != "look" ]] && ! basalt_ready; then
   fi
   if [[ ! -x "$CFG_BASALT_DIR/run_basalt.sh" ]]; then
     echo "[start] Basalt is not running at $BASALT_URL and $CFG_BASALT_DIR/run_basalt.sh was not found." >&2
-    echo "[start] Configure [basalt].dir / [basalt].url in $CONFIG_FILE or see README.md." >&2
+    echo "[start] Configure [basalt].dir / [basalt].url in ${CONFIG_FILE:-config.toml / config.local.toml} or see README.md." >&2
     exit 1
   fi
   echo "[start] Starting Basalt..."
@@ -254,7 +256,7 @@ fi
 
 export PYTHONPATH="$ROOT/src"
 if [[ "$MODE" == "run" ]]; then
-  "$PYTHON" -m app run "$TASK" --config "$CONFIG_FILE" "${EXTRA_ARGS[@]}"
+  "$PYTHON" -m app run "$TASK" ${CFG_ARGS[@]+"${CFG_ARGS[@]}"} "${EXTRA_ARGS[@]}"
 else
-  "$PYTHON" -m app "$MODE" --config "$CONFIG_FILE" "${EXTRA_ARGS[@]}"
+  "$PYTHON" -m app "$MODE" ${CFG_ARGS[@]+"${CFG_ARGS[@]}"} "${EXTRA_ARGS[@]}"
 fi

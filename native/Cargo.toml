@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "bridge-core",
     "hud-overlay",
+    "tinyasr-worker",
     "wayland-bridge",
     "windows-bridge",
 ]

@@ -37,6 +37,11 @@ class SttConfig:
     audio_path: Path | None = None
     source: str | None = None
     startup_timeout_s: float = 30.0
+    backend: str = "gigaam"
+    worker_bin: Path | None = None
+    lang: str = "ru"
+    threads: int = 4
+    beam: int = 4
 
 
 def _drain_stderr(stream: IO[bytes] | None, ring: deque[str]) -> None:
@@ -93,6 +98,19 @@ class GigaAMWorker:
 
     def build_worker_cmd(self) -> list[str]:
         cfg = self.config
+        if cfg.backend == "tinyasr":
+            flags = (
+                ("--model-dir", cfg.model_dir),
+                ("--lang", cfg.lang),
+                ("--threads", cfg.threads),
+                ("--beam", cfg.beam),
+                ("--vad-threshold", cfg.vad_threshold),
+                ("--onset-ms", cfg.onset_ms),
+                ("--silence-ms", cfg.silence_ms),
+                ("--preroll-ms", cfg.preroll_ms),
+                ("--chunk-ms", cfg.chunk_ms),
+            )
+            return [str(cfg.worker_bin), *(str(x) for pair in flags for x in pair)]
         flags = (
             ("--model-dir", cfg.model_dir),
             ("--future-ms", cfg.future_ms),
@@ -181,6 +199,12 @@ class GigaAMWorker:
 
     def _validate_paths(self) -> None:
         cfg = self.config
+        if cfg.backend == "tinyasr":
+            if cfg.worker_bin is None or not cfg.worker_bin.exists():
+                raise FileNotFoundError(f"TinyASR worker binary not found: {cfg.worker_bin}")
+            if not cfg.model_dir.exists():
+                raise FileNotFoundError(f"STT model dir not found: {cfg.model_dir}")
+            return
         for label, path in (
             ("STT python", cfg.python_bin),
             ("STT script", cfg.script_path),

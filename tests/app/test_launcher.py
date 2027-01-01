@@ -10,7 +10,10 @@ from scripts.launcher import _parse_launcher_args  # pyright: ignore[reportPriva
 
 class LauncherArgsTest(unittest.TestCase):
     def test_value_flag_does_not_become_task(self) -> None:
-        _, show_cfg, mode, task, extra = _parse_launcher_args(["--chat", "--monitor", "DISPLAY1"])
+        cfg_path, show_cfg, mode, task, extra = _parse_launcher_args(
+            ["--chat", "--monitor", "DISPLAY1"]
+        )
+        self.assertIsNone(cfg_path)
         self.assertFalse(show_cfg)
         self.assertEqual(mode, "chat")
         self.assertIsNone(task)

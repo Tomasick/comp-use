@@ -11,12 +11,21 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config.toml"
+LOCAL_CONFIG_PATH = REPO_ROOT / "config.local.toml"
 VALID_MODES = frozenset({"voice", "chat", "look"})
 VALID_EFFORTS = frozenset({"off", "low", "high"})
 VALID_LANGUAGES = frozenset({"en", "ru"})
 VALID_BACKENDS = frozenset({"auto", "hyprland", "windows"})
 VALID_CURSOR_PARKS = frozenset({"task", "action"})
 VALID_WIN_CLICK_MODES = frozenset({"mouse", "pen"})
+VALID_STT_BACKENDS = frozenset({"gigaam", "tinyasr"})
+
+
+def default_tinyasr_bin(base: Path, *, platform: str | None = None) -> Path:
+    """Return the default native TinyASR worker binary path for the target OS."""
+    plat = platform if platform is not None else sys.platform
+    exe = "tinyasr-worker.exe" if plat == "win32" else "tinyasr-worker"
+    return base / "native" / "target" / "release" / exe
 
 
 def default_stt_python(base: Path, *, platform: str | None = None) -> Path:
@@ -74,6 +83,9 @@ class AppConfig:
     stt_python: Path = REPO_ROOT / "stt" / ".venv" / "bin" / "python"
     stt_script: Path = REPO_ROOT / "stt" / "worker.py"
     stt_model_dir: Path = REPO_ROOT / "stt" / "models" / "gigaam-v4-320ms"
+    stt_backend: str = "gigaam"
+    stt_bin: Path = REPO_ROOT / "native" / "target" / "release" / "tinyasr-worker"
+    stt_lang: str = "ru"
     silence_ms: int = 480
     vad_threshold: float = 0.5
     future_ms: int = 320
@@ -108,30 +120,18 @@ def _section(data: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def _validate(cfg: AppConfig) -> AppConfig:
-    if cfg.mode not in VALID_MODES:
-        raise ValueError(f"invalid [app].mode={cfg.mode!r}; expected one of {sorted(VALID_MODES)}")
-    if cfg.language not in VALID_LANGUAGES:
-        raise ValueError(
-            f"invalid [app].language={cfg.language!r}; expected one of {sorted(VALID_LANGUAGES)}"
-        )
-    if cfg.effort not in VALID_EFFORTS:
-        raise ValueError(
-            f"invalid [model].effort={cfg.effort!r}; expected one of {sorted(VALID_EFFORTS)}"
-        )
-    if cfg.backend not in VALID_BACKENDS:
-        raise ValueError(
-            f"invalid [platform].backend={cfg.backend!r}; expected one of {sorted(VALID_BACKENDS)}"
-        )
-    if cfg.cursor_park not in VALID_CURSOR_PARKS:
-        raise ValueError(
-            f"invalid [session].cursor_park={cfg.cursor_park!r}; "
-            f"expected one of {sorted(VALID_CURSOR_PARKS)}"
-        )
-    if cfg.windows_click_mode not in VALID_WIN_CLICK_MODES:
-        raise ValueError(
-            f"invalid [session].windows_click_mode={cfg.windows_click_mode!r}; "
-            f"expected one of {sorted(VALID_WIN_CLICK_MODES)}"
-        )
+    checks = (
+        ("[app].mode", cfg.mode, VALID_MODES),
+        ("[app].language", cfg.language, VALID_LANGUAGES),
+        ("[model].effort", cfg.effort, VALID_EFFORTS),
+        ("[platform].backend", cfg.backend, VALID_BACKENDS),
+        ("[session].cursor_park", cfg.cursor_park, VALID_CURSOR_PARKS),
+        ("[session].windows_click_mode", cfg.windows_click_mode, VALID_WIN_CLICK_MODES),
+        ("[stt].backend", cfg.stt_backend, VALID_STT_BACKENDS),
+    )
+    for field, val, allowed in checks:
+        if val not in allowed:
+            raise ValueError(f"invalid {field}={val!r}; expected one of {sorted(allowed)}")
     return cfg
 
 
@@ -193,6 +193,12 @@ def _parse_hud_and_stt(data: dict[str, Any], base: Path) -> dict[str, Any]:
         if not raw_stt_py or raw_stt_py.lower() == "auto"
         else _resolve_path(raw_stt_py, base)
     )
+    raw_stt_bin = str(stt.get("bin", "auto")).strip()
+    stt_bin = (
+        default_tinyasr_bin(base)
+        if not raw_stt_bin or raw_stt_bin.lower() == "auto"
+        else _resolve_path(raw_stt_bin, base)
+    )
     return {
         "hud_enabled": bool(hud.get("enabled", False)),
         "hud_auto_launch": bool(hud.get("auto_launch", True)),
@@ -203,6 +209,9 @@ def _parse_hud_and_stt(data: dict[str, Any], base: Path) -> dict[str, Any]:
         "stt_model_dir": _resolve_path(
             str(stt.get("model_dir", "stt/models/gigaam-v4-320ms")), base
         ),
+        "stt_backend": str(stt.get("backend", "gigaam")).strip().lower(),
+        "stt_bin": stt_bin,
+        "stt_lang": str(stt.get("lang", "ru")).strip().lower() or "ru",
         "silence_ms": int(stt.get("silence_ms", 480)),
         "vad_threshold": float(stt.get("vad_threshold", 0.5)),
         "future_ms": int(stt.get("future_ms", 320)),
@@ -224,18 +233,38 @@ def _build_from_dict(data: dict[str, Any], base: Path) -> AppConfig:
     )
 
 
-def load_app_config(path: Path | None = None) -> AppConfig:
-    """Load `AppConfig` from `config.toml` (falling back to defaults if implicit file is absent)."""
-    if path is None:
-        if not DEFAULT_CONFIG_PATH.is_file():
-            return AppConfig()
-        target = DEFAULT_CONFIG_PATH
-    else:
+def _merge_toml_tables(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_toml_tables(merged[key], val)
+        else:
+            merged[key] = val
+    return merged
+
+
+def describe_config_source(path: Path | None = None, *, local_path: Path | None = None) -> str:
+    """Return a readable description of the resolved config file(s)."""
+    if path is not None:
+        return str(path.resolve())
+    local = local_path if local_path is not None else LOCAL_CONFIG_PATH
+    files = [str(p) for p in (DEFAULT_CONFIG_PATH, local) if p.is_file()]
+    return " + ".join(files) if files else "(built-in defaults)"
+
+
+def load_app_config(path: Path | None = None, *, local_path: Path | None = None) -> AppConfig:
+    """Load `AppConfig` from `config.toml` merged with optional `config.local.toml`."""
+    if path is not None:
         target = path.resolve()
         if not target.is_file():
             raise FileNotFoundError(f"config file not found: {target}")
-    data = tomllib.loads(target.read_text(encoding="utf-8"))
-    return _build_from_dict(data, target.parent)
+        return _build_from_dict(tomllib.loads(target.read_text(encoding="utf-8")), target.parent)
+    local = local_path if local_path is not None else LOCAL_CONFIG_PATH
+    data: dict[str, Any] = {}
+    for candidate in (DEFAULT_CONFIG_PATH, local):
+        if candidate.is_file():
+            data = _merge_toml_tables(data, tomllib.loads(candidate.read_text(encoding="utf-8")))
+    return _build_from_dict(data, DEFAULT_CONFIG_PATH.parent) if data else AppConfig()
 
 
 def format_shell_config(cfg: AppConfig) -> str:
@@ -255,7 +284,7 @@ def format_shell_config(cfg: AppConfig) -> str:
     return "\n".join(f"{k}={v}" for k, v in rows)
 
 
-def format_human_config(cfg: AppConfig, source: Path | None) -> str:
+def format_human_config(cfg: AppConfig, source: Path | str | None) -> str:
     """Format a readable summary of the effective configuration."""
     src_label = str(source) if source is not None else "(built-in defaults)"
     lines = [
@@ -298,11 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--shell", action="store_true", help="Print KEY=VALUE lines for bash")
     args = parser.parse_args(argv)
-    source = (
-        args.config.resolve()
-        if args.config is not None
-        else (DEFAULT_CONFIG_PATH if DEFAULT_CONFIG_PATH.is_file() else None)
-    )
+    source = describe_config_source(args.config)
     cfg = load_app_config(args.config)
     print(format_shell_config(cfg) if args.shell else format_human_config(cfg, source))
     return 0

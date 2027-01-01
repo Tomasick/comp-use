@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.cli import build_parser
 from app.cli_args import build_harness_config
+from app.config import AppConfig
 from app.runlog import make_run_dir, write_run_files
 from core.types import HarnessConfig
 from engine.ports import SessionResult
@@ -20,7 +21,7 @@ class CliArgsTest(unittest.TestCase):
         defaults = parser.parse_args(["chat"])
         cfg_def = build_harness_config(defaults)
         self.assertEqual(cfg_def.effort, "low")
-        self.assertEqual(cfg_def.reasoning_budget_tokens, 512)
+        self.assertEqual(cfg_def.reasoning_budget_tokens, AppConfig().reasoning_budget)
         self.assertEqual(cfg_def.language, "en")
         self.assertEqual(cfg_def.click_settle_ms, 160)
         self.assertEqual(cfg_def.temperature, 0.3)
@@ -45,6 +46,8 @@ class CliArgsTest(unittest.TestCase):
                 "1.05",
                 "--penalty-last-n",
                 "128",
+                "--reasoning-budget",
+                "256",
             ]
         )
         cfg = build_harness_config(custom)
@@ -56,8 +59,9 @@ class CliArgsTest(unittest.TestCase):
                 cfg.presence_penalty,
                 cfg.repetition_penalty,
                 cfg.penalty_last_n,
+                cfg.reasoning_budget_tokens,
             ),
-            (0.4, 0.7, 0.2, 0.1, 1.05, 128),
+            (0.4, 0.7, 0.2, 0.1, 1.05, 128, 256),
         )
 
     def test_desktop_and_language_cli_overrides(self) -> None:
@@ -77,11 +81,11 @@ class CliArgsTest(unittest.TestCase):
                 SessionResult("done", "ok", ()),
                 monitor_name="DP-1",
                 session_id="s1",
-                config=HarnessConfig(),
+                config=HarnessConfig(reasoning_budget_tokens=256),
             )
             data = json.loads((out / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(data["effort"], "low")
-            self.assertEqual(data["reasoning_budget_tokens"], 512)
+            self.assertEqual(data["reasoning_budget_tokens"], 256)
             self.assertEqual(data["temperature"], 0.3)
             self.assertEqual(data["thinking_temperature"], 0.6)
             self.assertEqual(data["frequency_penalty"], 0.25)

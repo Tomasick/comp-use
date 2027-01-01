@@ -214,12 +214,12 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         inference = ScriptedInference(
             [[BasaltDelta(text='«done!"ok"»', finished=True, finish_reason="stop")]]
         )
-        cfg = HarnessConfig(effort="low", temperature=0.3, settle_ms=0)
+        cfg = HarnessConfig(effort="low", temperature=0.3, reasoning_budget_tokens=96, settle_ms=0)
         await AgentSession(desktop, inference, config=cfg).run_task("Check options")
         opts = inference.options[0]
         self.assertEqual(
             (opts.effort, opts.temperature, opts.max_tokens, opts.reasoning_budget_tokens),
-            ("low", 0.3, 1024, 512),
+            ("low", 0.3, 1024, 96),
         )
 
     async def test_session_emits_traces_dataset_records_and_hooks(self) -> None:

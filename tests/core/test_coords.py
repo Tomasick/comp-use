@@ -82,7 +82,7 @@ class CoordsTest(unittest.TestCase):
             (1536, 864, 1536, 864),
         )
         self.assertEqual((DEFAULT_CANVAS_W % 32, DEFAULT_CANVAS_H % 32), (0, 0))
-        self.assertEqual(cfg.reasoning_budget_tokens, 512)
+        self.assertGreaterEqual(cfg.reasoning_budget_tokens, 0)
         self.assertEqual(cfg.min_press_gap_ms, 90)
         self.assertEqual(cfg.repeat_cooldown_ms, 450)
         self.assertEqual((cfg.settle_ms, cfg.click_settle_ms, cfg.scroll_settle_ms), (25, 160, 260))

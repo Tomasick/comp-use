@@ -245,6 +245,13 @@ def _run_cargo_pkg(pkg: str, workspace: Path) -> GateResult:
     return make_result(f"rust {pkg}", t0, code == 0, out)
 
 
+def gate_rust_tinyasr() -> GateResult:
+    workspace = ROOT / "native" / "Cargo.toml"
+    if workspace.is_file() and (ROOT / "native" / "tinyasr-worker" / "Cargo.toml").is_file():
+        return _run_cargo_pkg("tinyasr-worker", workspace)
+    return GateResult("rust tinyasr", "SKIP", 0.0, "no tinyasr-worker")
+
+
 def gate_rust_hud() -> GateResult:
     workspace = ROOT / "native" / "Cargo.toml"
     if workspace.is_file():
@@ -274,6 +281,7 @@ def main() -> int:
         gate_unit_tests(),
         gate_rust_core(),
         gate_rust(),
+        gate_rust_tinyasr(),
         gate_rust_hud(),
     ]
     print("\n=== Quality Gate Summary ===")
