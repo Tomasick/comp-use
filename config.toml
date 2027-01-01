@@ -221,7 +221,8 @@ future_ms = 320
 # Uses 0 MB VRAM (CUDA_VISIBLE_DEVICES=""). Enable locally in config.local.toml or via --tts.
 enabled = false
 
-# "omnivoice" (CPU libomnivoice.so C99 ABI worker with custom num_step & .ovref cache)
+# "omnivoice" (CPU libomnivoice.so C99 ABI worker with custom num_step & .ovref cache),
+# "supertonic" (CPU ONNX Supertonic 3 multilingual TTS, 0 MB VRAM, custom .json voice styles),
 # or "openai_http" (OpenAI-compatible POST /v1/audio/speech streaming PCM, e.g. tts-server / audio.cpp).
 backend = "omnivoice"
 
@@ -229,6 +230,11 @@ backend = "omnivoice"
 lib_path = "auto"
 model_path = "tts/models/omnivoice/omnivoice-base-Q4_K_M.gguf"
 codec_path = "tts/models/omnivoice/omnivoice-tokenizer-Q4_K_M.gguf"
+
+# Local Supertonic 3 ONNX directory and optional custom voice style JSON (empty = preset `voice`).
+supertonic_dir = "tts/models/supertonic-3"
+style_path = ""
+speed = 1.05
 
 # HTTP endpoint for backend = "openai_http".
 url = "http://127.0.0.1:8090"

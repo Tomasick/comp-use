@@ -183,7 +183,9 @@ class AsyncTtsService:
                 continue
             self._play_busy = True
             task = asyncio.create_task(
-                self._player.play_pcm_stream(_single_chunk(pcm), sample_rate=24000)
+                self._player.play_pcm_stream(
+                    _single_chunk(pcm), sample_rate=self._backend.sample_rate
+                )
             )
             self._active_play = task
             try:

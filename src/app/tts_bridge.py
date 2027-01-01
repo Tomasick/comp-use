@@ -74,6 +74,29 @@ def _check_omnivoice_files(cfg: TtsConfig) -> str | None:
     )
 
 
+def _check_supertonic_files(cfg: TtsConfig) -> str | None:
+    onnx_dir = cfg.supertonic_dir / "onnx"
+    style_file = cfg.style_path or (
+        cfg.supertonic_dir / "voice_styles" / f"{cfg.voice or 'F1'}.json"
+    )
+    required = (
+        onnx_dir / "duration_predictor.onnx",
+        onnx_dir / "text_encoder.onnx",
+        onnx_dir / "vector_estimator.onnx",
+        onnx_dir / "vocoder.onnx",
+        onnx_dir / "tts.json",
+        onnx_dir / "unicode_indexer.json",
+        style_file,
+    )
+    missing = [str(p) for p in required if not p.is_file()]
+    if not missing:
+        return None
+    return (
+        f"[tts] disabled: missing Supertonic 3 file(s): {', '.join(missing)}. "
+        "Download Supertone/supertonic-3 ONNX assets to tts/models/supertonic-3/."
+    )
+
+
 async def start_tts_bridge(
     cfg: TtsConfig,
     loop: asyncio.AbstractEventLoop,
@@ -84,7 +107,12 @@ async def start_tts_bridge(
     """Start the configured TTS service if enabled and its artifacts are available."""
     if not cfg.enabled:
         return None
-    if cfg.backend == "omnivoice" and (reason := _check_omnivoice_files(cfg)) is not None:
+    reason: str | None = None
+    if cfg.backend == "omnivoice":
+        reason = _check_omnivoice_files(cfg)
+    elif cfg.backend == "supertonic":
+        reason = _check_supertonic_files(cfg)
+    if reason is not None:
         print(reason, flush=True)
         return None
     service = create_tts_service(cfg, language=language, log_path=log_path)

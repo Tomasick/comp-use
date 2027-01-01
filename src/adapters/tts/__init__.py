@@ -15,6 +15,7 @@ from adapters.tts.config import (
 from adapters.tts.http_client import OpenAiHttpTtsClient
 from adapters.tts.player import AudioPlayerPort, SubprocessAudioPlayer, detect_pcm_player_cmd
 from adapters.tts.service import AsyncTtsService
+from adapters.tts.supertonic_client import SupertonicClient
 from adapters.tts.worker_client import OmniVoiceWorkerClient, TtsBackendPort
 
 
@@ -22,6 +23,8 @@ def create_tts_backend(cfg: TtsConfig, *, log_path: Path | None = None) -> TtsBa
     """Construct the configured streaming PCM synthesis backend."""
     if cfg.backend == "openai_http":
         return OpenAiHttpTtsClient(cfg)
+    if cfg.backend == "supertonic":
+        return SupertonicClient(cfg)
     return OmniVoiceWorkerClient(cfg, log_path=log_path)
 
 
@@ -47,6 +50,7 @@ __all__ = [
     "OmniVoiceWorkerClient",
     "OpenAiHttpTtsClient",
     "SubprocessAudioPlayer",
+    "SupertonicClient",
     "TtsBackendPort",
     "TtsConfig",
     "create_tts_backend",

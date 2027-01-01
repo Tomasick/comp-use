@@ -16,7 +16,10 @@ from adapters.tts.config import TtsConfig
 
 
 class TtsBackendPort(Protocol):
-    """Streaming 24 kHz mono s16le PCM synthesis backend contract."""
+    """Streaming mono s16le PCM synthesis backend contract."""
+
+    @property
+    def sample_rate(self) -> int: ...
 
     async def start(self) -> None: ...
 
@@ -39,6 +42,11 @@ class OmniVoiceWorkerClient:
         self._active_id = 0
         self.version = ""
         self.last_rss_mb = 0.0
+
+    @property
+    def sample_rate(self) -> int:
+        """Native output sample rate for OmniVoice (24 kHz)."""
+        return 24000
 
     @property
     def pid(self) -> int | None:

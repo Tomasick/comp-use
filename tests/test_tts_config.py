@@ -49,9 +49,24 @@ class TtsConfigTests(unittest.TestCase):
                 default_tts_config(root).lib_path,
             )
             with self.assertRaises(ValueError):
-                validate_tts_config(parse_tts_config({"num_step": 2}, root))
+                validate_tts_config(parse_tts_config({"num_step": 1}, root))
+            with self.assertRaises(ValueError):
+                validate_tts_config(parse_tts_config({"speed": 3.0}, root))
             with self.assertRaises(ValueError):
                 parse_tts_config({"backend": "invalid"}, root)
+            st_cfg = parse_tts_config(
+                {
+                    "backend": "supertonic",
+                    "num_step": 5,
+                    "speed": 1.1,
+                    "style_path": "voices/custom.json",
+                },
+                root,
+            )
+            self.assertEqual(st_cfg.backend, "supertonic")
+            self.assertEqual(st_cfg.num_step, 5)
+            self.assertAlmostEqual(st_cfg.speed, 1.1)
+            self.assertEqual(st_cfg.style_path, (root / "voices" / "custom.json").resolve())
 
     def test_public_default_disabled_and_no_tts_flag(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-VALID_TTS_BACKENDS = frozenset({"omnivoice", "openai_http"})
+VALID_TTS_BACKENDS = frozenset({"omnivoice", "supertonic", "openai_http"})
 DEFAULT_LIB_REL = (
     Path("tts")
     / "omnivoice.cpp"
@@ -16,6 +16,7 @@ DEFAULT_LIB_REL = (
 )
 DEFAULT_MODEL_REL = Path("tts") / "models" / "omnivoice" / "omnivoice-base-Q4_K_M.gguf"
 DEFAULT_CODEC_REL = Path("tts") / "models" / "omnivoice" / "omnivoice-tokenizer-Q4_K_M.gguf"
+DEFAULT_SUPERTONIC_REL = Path("tts") / "models" / "supertonic-3"
 
 
 def _resolve_path(raw: str, base: Path) -> Path:
@@ -46,6 +47,9 @@ class TtsConfig:
     lib_path: Path = DEFAULT_LIB_REL
     model_path: Path = DEFAULT_MODEL_REL
     codec_path: Path = DEFAULT_CODEC_REL
+    supertonic_dir: Path = DEFAULT_SUPERTONIC_REL
+    style_path: Path | None = None
+    speed: float = 1.05
     url: str = "http://127.0.0.1:8090"
     num_step: int = 12
     language: str = "Russian"
@@ -65,8 +69,10 @@ def validate_tts_config(cfg: TtsConfig) -> TtsConfig:
         raise ValueError(
             f"invalid [tts].backend={cfg.backend!r}; expected one of {sorted(VALID_TTS_BACKENDS)}"
         )
-    if not (4 <= cfg.num_step <= 64):
-        raise ValueError(f"invalid [tts].num_step={cfg.num_step!r}; expected 4..64")
+    if not (2 <= cfg.num_step <= 64):
+        raise ValueError(f"invalid [tts].num_step={cfg.num_step!r}; expected 2..64")
+    if not (0.5 <= cfg.speed <= 2.0):
+        raise ValueError(f"invalid [tts].speed={cfg.speed!r}; expected 0.5..2.0")
     return cfg
 
 
@@ -76,6 +82,7 @@ def default_tts_config(base: Path) -> TtsConfig:
         lib_path=(base / DEFAULT_LIB_REL).resolve(),
         model_path=(base / DEFAULT_MODEL_REL).resolve(),
         codec_path=(base / DEFAULT_CODEC_REL).resolve(),
+        supertonic_dir=(base / DEFAULT_SUPERTONIC_REL).resolve(),
     )
 
 
@@ -90,12 +97,18 @@ def parse_tts_config(table: dict[str, Any], base: Path) -> TtsConfig:
     raw_codec = str(table.get("codec_path", str(DEFAULT_CODEC_REL))).strip() or str(
         DEFAULT_CODEC_REL
     )
+    raw_st_dir = str(table.get("supertonic_dir", str(DEFAULT_SUPERTONIC_REL))).strip() or str(
+        DEFAULT_SUPERTONIC_REL
+    )
     cfg = TtsConfig(
         enabled=bool(table.get("enabled", False)),
         backend=str(table.get("backend", "omnivoice")).strip().lower(),
         lib_path=_resolve_path(raw_lib, base),
         model_path=_resolve_path(raw_model, base),
         codec_path=_resolve_path(raw_codec, base),
+        supertonic_dir=_resolve_path(raw_st_dir, base),
+        style_path=_opt_path(table.get("style_path"), base),
+        speed=float(table.get("speed", 1.05)),
         url=str(table.get("url", "http://127.0.0.1:8090")).strip().rstrip("/"),
         num_step=int(table.get("num_step", 12)),
         language=str(table.get("language", "Russian")).strip(),

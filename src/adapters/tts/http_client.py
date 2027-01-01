@@ -22,6 +22,11 @@ class OpenAiHttpTtsClient:
         self._owns_http = session is None
         self._active_resp: aiohttp.ClientResponse | None = None
 
+    @property
+    def sample_rate(self) -> int:
+        """Default PCM sample rate for OpenAI-compatible `tts-server` (24 kHz)."""
+        return 24000
+
     async def start(self) -> None:
         if self._http is None:
             import aiohttp

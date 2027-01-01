@@ -65,6 +65,7 @@ stt/train/data/
 stt/train/checkpoints/
 tts/models/
 tts/omnivoice.cpp/
+tts/supertonic3-voice-clone/
 basalt/*
 !basalt/basalt_config.json
 basalt-main/

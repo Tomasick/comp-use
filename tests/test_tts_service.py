@@ -20,6 +20,8 @@ from engine.ports import SessionHooks
 
 
 class _FakeBackend:
+    sample_rate = 24000
+
     def __init__(self, *, fail_once: bool = False) -> None:
         self.started = False
         self.closed = False
