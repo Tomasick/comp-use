@@ -7,8 +7,9 @@ import socket
 import threading
 import time
 import unittest
+from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from adapters.desktop.tcp_client import TcpBridgeClient
 from adapters.desktop.transport import BridgeError, StreamBridgeClient, compute_request_timeout
@@ -120,6 +121,29 @@ class DesktopTransportTest(unittest.TestCase):
         ):
             tcp_client.start()
         self.assertEqual(closed_tcp, [True])
+
+    def test_request_wraps_broken_pipe_in_bridge_error(self) -> None:
+        client = StreamBridgeClient(request_timeout_s=0.1)
+        broken_sock = MagicMock(spec=socket.socket)
+        broken_sock.sendall.side_effect = BrokenPipeError(32, "Broken pipe")
+        client._sock = broken_sock
+        with self.assertRaises(BridgeError) as ctx:
+            client.request({"cmd": "release_all"})
+        self.assertIn("write failed", str(ctx.exception))
+
+    def test_unix_spawn_daemon_uses_new_session(self) -> None:
+        client = UnixBridgeClient(
+            binary_path=Path("/fake/wayland-bridge"),
+            socket_path=Path("/tmp/fake-bridge.sock"),  # noqa: S108 - mocked, never created
+        )
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(Path, "unlink"),
+            patch("adapters.desktop.unix_client.subprocess.Popen") as popen,
+        ):
+            client._spawn_daemon()
+        popen.assert_called_once()
+        self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
 
 
 if __name__ == "__main__":

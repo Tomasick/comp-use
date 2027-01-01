@@ -191,7 +191,7 @@ async def _exec_chat(
     while True:
         try:
             task = (await loop.run_in_executor(None, lambda: input("Task> "))).strip()
-        except (EOFError, KeyboardInterrupt):
+        except (EOFError, KeyboardInterrupt, asyncio.CancelledError):
             print("\nBye.")
             return 0
         if not task:
@@ -232,4 +232,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         run_voice_dry_run(make_stt_worker(args))
         return 0
-    return asyncio.run(_run_async_mode(args))
+    try:
+        return asyncio.run(_run_async_mode(args))
+    except KeyboardInterrupt:
+        print("\nStopped.", flush=True)
+        return 130

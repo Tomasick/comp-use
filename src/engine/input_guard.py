@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 from typing import Any
 
@@ -35,6 +36,10 @@ class BridgeInputGuard:
         finally:
             self._in_call = False
 
+    def _release_safe(self) -> None:
+        with contextlib.suppress(OSError, RuntimeError):
+            self._desktop.release_all()
+
     def release_now(self) -> None:
         """Release all held inputs immediately without blocking an in-flight bridge call."""
         self.held.clear()
@@ -42,13 +47,11 @@ class BridgeInputGuard:
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
-                self._desktop.release_all()
+                self._release_safe()
             else:
-                self._pending_release = loop.create_task(
-                    asyncio.to_thread(self._desktop.release_all)
-                )
+                self._pending_release = loop.create_task(asyncio.to_thread(self._release_safe))
             return
-        self._desktop.release_all()
+        self._release_safe()
 
     async def await_release(self) -> None:
         """Wait for any background `release_all()` scheduled during an interrupt."""

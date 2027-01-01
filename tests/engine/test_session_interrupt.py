@@ -10,6 +10,7 @@ from typing import Any
 from adapters.basalt_proto import BasaltDelta, BasaltRequestOptions
 from core.trace import TurnTrace
 from core.types import HarnessConfig
+from engine.ports import SessionHooks
 from engine.session import AgentSession
 from tests.engine.test_session import FakeDesktop
 
@@ -128,6 +129,27 @@ class SessionInterruptTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status, "interrupted")
         self.assertEqual(session.history.turns, [])
         self.assertEqual(desktop.executed, [])
+
+    async def test_interrupt_ignores_release_all_errors(self) -> None:
+        for exc in (BrokenPipeError(32, "Broken pipe"), RuntimeError("bridge disconnected")):
+            desktop = FakeDesktop()
+
+            def _boom(err: Exception = exc) -> None:
+                raise err
+
+            desktop.release_all = _boom  # type: ignore[method-assign] - test double override
+            session = AgentSession(
+                desktop, _InterruptingInference([]), config=HarnessConfig(settle_ms=0)
+            )
+            events: list[Any] = []
+            session.set_hooks(SessionHooks(on_hud_event=events.append))
+
+            session.interrupt("shutdown")
+
+            self.assertTrue(session._cancel_event.is_set())
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].status, "interrupted")
+            self.assertEqual(events[0].text, "shutdown")
 
 
 if __name__ == "__main__":

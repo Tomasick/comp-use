@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from typing import Any
 
-from adapters.desktop.transport import BridgeTransport
+from adapters.desktop.transport import BridgeError, BridgeTransport
 from adapters.desktop.types import (
     CLICK_BUTTONS,
     CapturedFrame,
@@ -286,6 +287,7 @@ class DesktopBridgeAdapter:
     def close(self) -> None:
         """Release held input and shut down the bridge transport."""
         try:
-            self.release_all()
+            with contextlib.suppress(BridgeError, OSError):
+                self.release_all()
         finally:
             self._transport.close()

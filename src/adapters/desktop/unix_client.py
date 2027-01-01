@@ -79,7 +79,12 @@ class UnixBridgeClient(StreamBridgeClient):
             mouse_override=self.mouse_override,
             cursor_park=self.cursor_park,
         )
-        self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self._proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
 
     def _wait_and_connect(self) -> None:
         af_unix = getattr(socket, "AF_UNIX", None)

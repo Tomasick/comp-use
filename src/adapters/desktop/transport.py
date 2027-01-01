@@ -130,7 +130,10 @@ class StreamBridgeClient:
             req_id = self._next_id
             wire_payload = {**payload, "id": req_id}
             encoded = (json.dumps(wire_payload, ensure_ascii=False) + "\n").encode("utf-8")
-            self._sock.sendall(encoded)
+            try:
+                self._sock.sendall(encoded)
+            except OSError as exc:
+                raise BridgeError(f"desktop bridge write failed: {exc}") from exc
             reply = self._wait_for_reply(req_id, payload.get("cmd"), timeout_s)
         if not reply.get("ok"):
             raise BridgeError(str(reply.get("error", "unknown bridge error")))

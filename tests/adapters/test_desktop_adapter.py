@@ -9,6 +9,7 @@ from typing import Any
 
 from adapters.desktop import DesktopBridgeAdapter, create_desktop_backend, resolve_backend_name
 from adapters.desktop.tcp_client import build_windows_bridge_cmd
+from adapters.desktop.transport import BridgeError
 from adapters.desktop.unix_client import build_bridge_cmd
 from core.types import RilEvent, RilText
 
@@ -223,6 +224,20 @@ class DesktopAdapterTest(unittest.TestCase):
         win_cmd = build_windows_bridge_cmd(Path("windows-bridge.exe"), mouse_override=True)
         self.assertIn("--mouse-override", win_cmd)
         self.assertIn("--port", win_cmd)
+
+    def test_close_suppresses_release_errors_and_closes_transport(self) -> None:
+        for exc in (BridgeError("pipe dead"), BrokenPipeError(32, "Broken pipe")):
+            transport = FakeBridgeTransport(_MONITORS)
+
+            def _fail_release(payload: dict[str, Any], err: Exception = exc) -> dict[str, Any]:
+                if payload.get("cmd") == "release_all":
+                    raise err
+                return {}
+
+            transport.request = _fail_release  # type: ignore[method-assign] - test double override
+            adapter = DesktopBridgeAdapter(transport)
+            adapter.close()
+            self.assertTrue(transport.closed)
 
 
 if __name__ == "__main__":

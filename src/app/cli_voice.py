@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -200,7 +201,7 @@ async def exec_voice(args: argparse.Namespace, ctx: VoiceExecCtx) -> int:
         await ctx.loop.run_in_executor(None, _run_worker, worker, router)
         if args.audio is not None:
             await controller.wait_idle()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         print("\nStopping voice mode...", flush=True)
     finally:
         worker.stop()
@@ -209,4 +210,6 @@ async def exec_voice(args: argparse.Namespace, ctx: VoiceExecCtx) -> int:
         if stt_log is not None:
             stt_log.close()
         ctx.session.interrupt("shutdown")
+        with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+            await asyncio.wait_for(controller.wait_idle(), timeout=2.0)
     return 0
