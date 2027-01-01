@@ -85,6 +85,7 @@ class OmniVoiceWorkerClient:
             stdout=asyncio.subprocess.PIPE,
             stderr=stderr_target,
             env=env,
+            limit=8 * 1024 * 1024,
         )
         await self._wait_ready()
 
