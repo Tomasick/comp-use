@@ -9,9 +9,9 @@ from pathlib import Path
 
 from app.cli import build_parser
 from app.cli_args import build_harness_config
-from app.config import AppConfig
+from app.config import AppConfig, load_app_config
 from app.runlog import make_run_dir, write_run_files
-from core.types import HarnessConfig
+from core.types import DEFAULT_CANVAS_H, DEFAULT_CANVAS_W, HarnessConfig
 from engine.ports import SessionResult
 
 
@@ -92,6 +92,24 @@ class CliArgsTest(unittest.TestCase):
             self.assertEqual(data["presence_penalty"], 0.0)
             self.assertEqual(data["repetition_penalty"], 1.0)
             self.assertEqual(data["penalty_last_n"], 64)
+
+    def test_canvas_config_loading_cli_override_and_validation(self) -> None:
+        parser = build_parser()
+        cfg_def = build_harness_config(parser.parse_args(["chat"]))
+        self.assertEqual((cfg_def.canvas_w, cfg_def.canvas_h), (DEFAULT_CANVAS_W, DEFAULT_CANVAS_H))
+        cfg_cli = build_harness_config(
+            parser.parse_args(["chat", "--canvas-w", "1344", "--canvas-h", "768"])
+        )
+        self.assertEqual((cfg_cli.canvas_w, cfg_cli.canvas_h), (1344, 768))
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "config.toml"
+            good.write_text("[session]\ncanvas_w = 1344\ncanvas_h = 768\n", encoding="utf-8")
+            loaded = load_app_config(good)
+            self.assertEqual((loaded.canvas_w, loaded.canvas_h), (1344, 768))
+            bad = Path(tmp) / "bad.toml"
+            bad.write_text("[session]\ncanvas_w = 1000\ncanvas_h = 768\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_app_config(bad)
 
 
 if __name__ == "__main__":

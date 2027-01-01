@@ -10,7 +10,7 @@ from typing import Any
 from adapters.basalt_proto import BasaltDelta, BasaltRequestOptions
 from adapters.desktop.types import CapturedFrame, ExecResult
 from core.trace import TurnTrace
-from core.types import HarnessConfig
+from core.types import DEFAULT_IMAGE_TOKENS, HarnessConfig
 from engine.history_models import HistoryTurn
 from engine.session import AgentSession
 from tests.engine.test_session import FakeDesktop, ScriptedInference
@@ -93,7 +93,7 @@ class SessionCaptureDedupTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(desktop.force_calls, [True, False])
         self.assertTrue(res1.turns[0].frame_changed)
-        self.assertEqual(res1.traces[0]["meta"]["n_vis_tokens"], 1008)
+        self.assertEqual(res1.traces[0]["meta"]["n_vis_tokens"], DEFAULT_IMAGE_TOKENS)
         self.assertFalse(res2.turns[0].frame_changed)
         self.assertEqual(res2.traces[0]["meta"]["n_vis_tokens"], 0)
         second_user = inference.calls[1][-1]["content"]

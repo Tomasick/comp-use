@@ -21,8 +21,8 @@ class CoordsTest(unittest.TestCase):
         for w, h in ((1920, 1080), (2560, 1440), (3840, 2160)):
             mon = MonitorGeometry(name="HDMI-A-1", physical_w=w, physical_h=h)
             box = compute_letterbox(mon)
-            self.assertEqual((box.canvas_w, box.canvas_h), (1344, 768))
-            self.assertEqual((box.content_w, box.content_h), (1344, 768))
+            self.assertEqual((box.canvas_w, box.canvas_h), (DEFAULT_CANVAS_W, DEFAULT_CANVAS_H))
+            self.assertEqual((box.content_w, box.content_h), (DEFAULT_CANVAS_W, DEFAULT_CANVAS_H))
             self.assertEqual((box.pad_x, box.pad_y), (0, 0))
 
     def test_out_of_range_clamps_to_last_logical_pixel(self) -> None:
@@ -79,8 +79,17 @@ class CoordsTest(unittest.TestCase):
         cfg = HarnessConfig()
         self.assertEqual(
             (cfg.canvas_w, cfg.canvas_h, cfg.active_w, cfg.active_h),
-            (1344, 768, 1344, 768),
+            (DEFAULT_CANVAS_W, DEFAULT_CANVAS_H, None, None),
         )
+        custom = HarnessConfig(canvas_w=1344, canvas_h=768)
+        cbox = compute_letterbox(
+            MonitorGeometry(name="OK", physical_w=2560, physical_h=1440),
+            target_w=custom.canvas_w,
+            target_h=custom.canvas_h,
+            active_w=custom.active_w,
+            active_h=custom.active_h,
+        )
+        self.assertEqual((cbox.canvas_w, cbox.canvas_h, cbox.pad_x, cbox.pad_y), (1344, 768, 0, 0))
         self.assertEqual((DEFAULT_CANVAS_W % 32, DEFAULT_CANVAS_H % 32), (0, 0))
         self.assertGreaterEqual(cfg.reasoning_budget_tokens, 0)
         self.assertEqual(cfg.min_press_gap_ms, 90)

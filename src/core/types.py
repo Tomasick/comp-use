@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+QWEN4_VIT_FACTOR = 32
+DEFAULT_CANVAS_W = 1536
+DEFAULT_CANVAS_H = 864
+DEFAULT_IMAGE_TOKENS = (DEFAULT_CANVAS_W // QWEN4_VIT_FACTOR) * (
+    DEFAULT_CANVAS_H // QWEN4_VIT_FACTOR
+)
+
 
 @dataclass(frozen=True, slots=True)
 class DesktopProfile:
@@ -108,10 +115,10 @@ class HarnessConfig:
 
     basalt_url: str = "http://127.0.0.1:8080"
     basalt_model: str = "qwen4"
-    canvas_w: int = 1344
-    canvas_h: int = 768
-    active_w: int = 1344
-    active_h: int = 768
+    canvas_w: int = DEFAULT_CANVAS_W
+    canvas_h: int = DEFAULT_CANVAS_H
+    active_w: int | None = None
+    active_h: int | None = None
     use_grammar: bool = True
     effort: str = "low"
     temperature: float = 0.1

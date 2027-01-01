@@ -11,7 +11,15 @@ from adapters.desktop import DesktopBridgeAdapter, create_desktop_backend, resol
 from adapters.desktop.tcp_client import build_windows_bridge_cmd
 from adapters.desktop.transport import BridgeError
 from adapters.desktop.unix_client import build_bridge_cmd
-from core.types import RilEvent, RilText
+from core.types import (
+    DEFAULT_CANVAS_H,
+    DEFAULT_CANVAS_W,
+    DEFAULT_IMAGE_TOKENS,
+    QWEN4_VIT_FACTOR,
+    HarnessConfig,
+    RilEvent,
+    RilText,
+)
 
 SAMPLE_BMP = "/run/user/1000/comp-use-bridge/frame_00.bmp"
 
@@ -75,7 +83,10 @@ class DesktopAdapterTest(unittest.TestCase):
         adapter = DesktopBridgeAdapter(transport)
         mon, box = adapter.refresh_monitors()
         self.assertEqual(mon.name, "HDMI-A-1")
-        self.assertEqual((box.canvas_w, box.canvas_h, box.content_h), (1344, 768, 768))
+        self.assertEqual(
+            (box.canvas_w, box.canvas_h, box.content_h),
+            (DEFAULT_CANVAS_W, DEFAULT_CANVAS_H, DEFAULT_CANVAS_H),
+        )
 
         named = DesktopBridgeAdapter(transport, monitor_name="DP-1")
         mon2, _ = named.refresh_monitors()
@@ -129,7 +140,12 @@ class DesktopAdapterTest(unittest.TestCase):
         frame = adapter.capture()
         self.assertTrue(frame.changed)
         self.assertEqual(frame.path, SAMPLE_BMP)
-        self.assertEqual(frame.image_tokens, 1008)
+        self.assertEqual(frame.image_tokens, DEFAULT_IMAGE_TOKENS)
+        custom = DesktopBridgeAdapter(transport, config=HarnessConfig(canvas_w=1344, canvas_h=768))
+        custom_frame = custom.capture()
+        self.assertEqual(
+            custom_frame.image_tokens, (1344 // QWEN4_VIT_FACTOR) * (768 // QWEN4_VIT_FACTOR)
+        )
         self.assertIsNotNone(frame.pointer)
 
         transport.next_capture = {

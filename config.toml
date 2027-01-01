@@ -105,6 +105,10 @@ idle_debounce_s = 4.0
 task_tail_warmup_s = 12.0
 rebake_idle_s = 60.0
 
+# Screenshot capture canvas sent to Basalt (multiples of 32 for 0% ViT resampling; 1536x864 = 1296 ViT tokens, exact 16:9).
+canvas_w = 1536
+canvas_h = 864
+
 # History thumbnail dimensions (512x288 = 144 ViT tokens, 0 disables thumbnails).
 thumb_w = 512
 thumb_h = 288

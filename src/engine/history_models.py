@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from core.memory import TaskTurnRecord
+from core.types import DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS
 from engine.reasoning import estimate_tokens
 
 type ImageTier = Literal["full", "thumb", "collapsed"]
@@ -14,7 +15,6 @@ type ImageTier = Literal["full", "thumb", "collapsed"]
 COLLAPSED_PLACEHOLDER = "This screenshot has been collapsed."
 SCREEN_UNCHANGED_MARKER = "Screen unchanged since last frame."
 _PASSIVE_VERBS = ("«noop!", "«done!", "«answer!", "«fail!")
-DEFAULT_IMAGE_TOKENS = 1008  # 1344x768 (42x24) Qwen4 ViT token footprint
 DEFAULT_THUMB_TOKENS = 144  # 512x288 (16x9) Qwen4 ViT token footprint
 COLLAPSED_TOKENS = 12
 SHM_RING_LIMIT = 96

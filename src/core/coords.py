@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
-from core.types import LetterboxSpec, LogicalPoint, MonitorGeometry, RilEvent, RilStep
+from core.types import (
+    DEFAULT_CANVAS_H as DEFAULT_CANVAS_H,
+)
+from core.types import (
+    DEFAULT_CANVAS_W as DEFAULT_CANVAS_W,
+)
+from core.types import (
+    QWEN4_VIT_FACTOR as QWEN4_VIT_FACTOR,
+)
+from core.types import (
+    LetterboxSpec,
+    LogicalPoint,
+    MonitorGeometry,
+    RilEvent,
+    RilStep,
+)
 
 COORD_MAX = 1000
-QWEN4_VIT_FACTOR = 32
-DEFAULT_CANVAS_W = 1344
-DEFAULT_CANVAS_H = 768
 FULL_BLEED_ASPECT_TOL = 0.03
 _ONE_POINT_EVENTS = frozenset(
     {"click", "right", "middle", "double", "triple", "move", "mousedown", "mouseup"}
@@ -25,8 +37,8 @@ def compute_letterbox(
 ) -> LetterboxSpec:
     """Fit a monitor's logical frame into `active_w x active_h` inside a 16-aligned canvas.
 
-    For 16:9 monitors with the defaults (1344x768, 1.59% aspect delta), snaps to full-bleed
-    edge-to-edge (`pad_x == pad_y == 0`) with zero black bars.
+    For 16:9 monitors with the defaults (1536x864, exact 16:9), snaps to full-bleed
+    edge-to-edge (`pad_x == pad_y == 0`, `scale_x == scale_y`) with zero black bars.
     """
     eff_active_w = target_w if active_w is None else active_w
     eff_active_h = target_h if active_h is None else active_h

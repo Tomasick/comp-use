@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from core.types import LetterboxSpec, MonitorGeometry
+from core.types import DEFAULT_IMAGE_TOKENS, LetterboxSpec, MonitorGeometry
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,7 +19,7 @@ class CapturedFrame:
     monitor: MonitorGeometry
     box: LetterboxSpec
     trace: dict[str, Any] | None = None
-    image_tokens: int = 1008
+    image_tokens: int = DEFAULT_IMAGE_TOKENS
     thumb_path: str | None = None
     thumb_tokens: int = 144
     roi_changed: bool | None = None

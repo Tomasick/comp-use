@@ -165,10 +165,10 @@ src/ (4 strictly layered Python modules)
    ├─ engine   (layer 2): AgentSession loop, KV/image-cache history, compaction & rebake
    └─ app      (layer 3): config.toml loader, CLI (run/chat/voice/look), HUD WS server
    ↕  http://127.0.0.1:8080 (passes local BMP file paths directly)
-Basalt (Qwen4-35B-A3B, 1344×768 = 1008 ViT tokens, NVFP4 KV cache)
+Basalt (Qwen4-35B-A3B, 1536×864 = 1296 ViT tokens, NVFP4 KV cache)
 ```
 
-- **Native coordinates (`0..1000 × 0..1000`)** on full-bleed `1344×768` frames (`42×24` ViT tokens, 0% resampling inside Basalt).
+- **Native coordinates (`0..1000 × 0..1000`)** on full-bleed `1536×864` frames (`48×27` ViT tokens, exact `16:9`, 0% resampling inside Basalt).
 - **3-level KV/image-cache memory & thumbnails:** append-only prefix across quick tasks, 3-tier history frames (`full -> 512×288 thumb -> collapsed`), VAD screen priming on speech start, epoch compaction every 10 images, idle tail warmup, and background LLM rebake so long sessions stay fast on 12 GB VRAM.
 - **Unified run logs:** voice/chat sessions write `runs/<ts>-<mode>/session.json`, `stt.jsonl`, and per-goal folders under `goals/<NNN>-<slug>/` (`goal.json`, `turns.jsonl`, `trace.jsonl`, `dataset.jsonl`, `frames/`).
 - **Cursor policy:** defaults to `cursor_park = "direct"` on Hyprland (moves the real cursor cleanly and preserves hover state); `"task"` and `"action"` restore policies are also available.

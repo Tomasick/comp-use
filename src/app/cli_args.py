@@ -41,6 +41,8 @@ def _add_session_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     parser.add_argument("--idle-debounce-s", type=float, default=cfg.idle_debounce_s)
     parser.add_argument("--task-tail-warmup-s", type=float, default=cfg.task_tail_warmup_s)
     parser.add_argument("--rebake-idle-s", type=float, default=cfg.rebake_idle_s)
+    parser.add_argument("--canvas-w", type=int, default=cfg.canvas_w)
+    parser.add_argument("--canvas-h", type=int, default=cfg.canvas_h)
     parser.add_argument("--no-thumbs", action="store_true", default=False)
     parser.add_argument(
         "--no-voice-prime",
@@ -205,6 +207,8 @@ def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
     return HarnessConfig(
         basalt_url=args.basalt_url,
         basalt_model=args.model,
+        canvas_w=args.canvas_w,
+        canvas_h=args.canvas_h,
         use_grammar=not args.no_grammar,
         effort=args.effort,
         temperature=args.temperature,

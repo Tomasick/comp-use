@@ -23,6 +23,7 @@ from adapters.stt.base import opt_str, parse_str_tuple, resolve_path
 from adapters.stt_text import VALID_STREAM_SPLITS
 from adapters.tts.config import TtsConfig, default_tts_config, parse_tts_config
 from app.config_format import format_human_config, format_shell_config
+from core.types import DEFAULT_CANVAS_H, DEFAULT_CANVAS_W
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config.toml"
@@ -76,6 +77,8 @@ class AppConfig:
     idle_debounce_s: float = 4.0
     task_tail_warmup_s: float = 12.0
     rebake_idle_s: float = 60.0
+    canvas_w: int = DEFAULT_CANVAS_W
+    canvas_h: int = DEFAULT_CANVAS_H
     thumb_w: int = 512
     thumb_h: int = 288
     voice_prime: bool = True
@@ -159,6 +162,10 @@ def _validate(cfg: AppConfig) -> AppConfig:
     for field_name, val, allowed in checks:
         if val not in allowed:
             raise ValueError(f"invalid {field_name}={val!r}; expected one of {sorted(allowed)}")
+    if cfg.canvas_w <= 0 or cfg.canvas_h <= 0 or cfg.canvas_w % 16 or cfg.canvas_h % 16:
+        raise ValueError(
+            f"invalid [session].canvas={cfg.canvas_w}x{cfg.canvas_h}; need positive multiples of 16"
+        )
     if not (0.0 <= cfg.min_frame_diff_pct <= 1.0):
         raise ValueError(
             f"invalid [session].min_frame_diff_pct={cfg.min_frame_diff_pct!r}; "
@@ -210,6 +217,8 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
         "idle_debounce_s": float(ses.get("idle_debounce_s", 4.0)),
         "task_tail_warmup_s": float(ses.get("task_tail_warmup_s", 12.0)),
         "rebake_idle_s": float(ses.get("rebake_idle_s", 60.0)),
+        "canvas_w": int(ses.get("canvas_w", DEFAULT_CANVAS_W)),
+        "canvas_h": int(ses.get("canvas_h", DEFAULT_CANVAS_H)),
         "thumb_w": int(ses.get("thumb_w", 512)),
         "thumb_h": int(ses.get("thumb_h", 288)),
         "voice_prime": bool(ses.get("voice_prime", True)),

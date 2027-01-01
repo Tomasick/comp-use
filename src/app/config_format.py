@@ -52,6 +52,7 @@ def format_human_config(cfg: Any, source: Path | str | None) -> str:
         f"idle_debounce_s={cfg.idle_debounce_s} "
         f"task_tail_warmup_s={cfg.task_tail_warmup_s} "
         f"rebake_idle_s={cfg.rebake_idle_s} "
+        f"canvas={cfg.canvas_w}x{cfg.canvas_h} "
         f"thumb={cfg.thumb_w}x{cfg.thumb_h} "
         f"voice_prime={cfg.voice_prime} "
         f"prime_grace_s={cfg.voice_prime_grace_s} "
