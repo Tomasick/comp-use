@@ -219,6 +219,11 @@ async def next_delta_or_cancel(
         raise
 
 
+def effective_need_full(need_full: bool, live_images: int) -> bool:
+    """Force a full screenshot whenever history holds zero live full-res images."""
+    return need_full or live_images <= 0
+
+
 def can_reuse_prefetched(prefetched: CapturedFrame | None, need_full: bool) -> bool:
     """Return True when a settled prefetched frame can be reused for the next turn."""
     if prefetched is None:

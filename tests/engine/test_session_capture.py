@@ -11,6 +11,7 @@ from adapters.basalt_proto import BasaltDelta, BasaltRequestOptions
 from adapters.desktop.types import CapturedFrame, ExecResult
 from core.trace import TurnTrace
 from core.types import HarnessConfig
+from engine.history_models import HistoryTurn
 from engine.session import AgentSession
 from tests.engine.test_session import FakeDesktop, ScriptedInference
 
@@ -258,11 +259,55 @@ class SessionCaptureDedupTest(unittest.IsolatedAsyncioTestCase):
             [[d(text='«answer!"ok"»', finished=True, finish_reason="stop")]]
         )
         session = AgentSession(desktop, inference, config=HarnessConfig(settle_ms=0))
+        session.history.append(
+            HistoryTurn("prev.bmp", "hi", "", '«answer!"prev"»', image_tier="full")
+        )
         session._need_full_frame = False
         res = await session.run_task("Retry blind frame")
         self.assertEqual(res.status, "answer")
         self.assertEqual(desktop.force_calls, [False, True])
         self.assertEqual(res.traces[0]["meta"]["n_vis_tokens"], 880)
+
+    async def test_rebake_or_full_fold_forces_full_frame_on_next_task(self) -> None:
+        d = BasaltDelta
+        desktop = _HashDedupDesktop()
+        inference = ScriptedInference(
+            [
+                [d(text='«answer!"t1"»', finished=True, finish_reason="stop")],
+                [d(text='«answer!"t2"»', finished=True, finish_reason="stop")],
+                [d(text='«answer!"t3"»', finished=True, finish_reason="stop")],
+            ]
+        )
+        session = AgentSession(desktop, inference, config=HarnessConfig(settle_ms=0))
+        await session.run_task("Task 1")
+
+        # After Level-3 rebake (0 turns -> live_image_count == 0), force=True is required.
+        self.assertTrue(
+            session.history.commit_rebake(session.history.version, session.history.baked_memory, [])
+        )
+        self.assertEqual(session.history.live_image_count(), 0)
+        res2 = await session.run_task("Task 2")
+        self.assertEqual(desktop.force_calls, [True, True])
+        self.assertTrue(res2.turns[0].frame_changed)
+        self.assertGreater(res2.traces[0]["meta"]["n_vis_tokens"], 0)
+
+        # After Level-2 full fold (all images collapsed), force=True is required + prime gets True.
+        folded = session.history.fold_turns_shadow(session.history.turns)
+        self.assertTrue(session.history.commit_idle_compact(session.history.version, folded))
+        self.assertEqual(session.history.live_image_count(), 0)
+        seen_prime_force: list[bool] = []
+        session._primer.on_voice_active = (  # type: ignore[method-assign]
+            lambda active, *, task_active, need_full: seen_prime_force.append(
+                bool(active and not task_active and need_full)
+            )
+        )
+        session.notify_voice_active(True)
+        self.assertEqual(seen_prime_force, [True])
+
+        res3 = await session.run_task("Task 3")
+        self.assertEqual(desktop.force_calls, [True, True, True])
+        self.assertTrue(res3.turns[0].frame_changed)
+        self.assertGreater(res3.traces[0]["meta"]["n_vis_tokens"], 0)
 
 
 if __name__ == "__main__":

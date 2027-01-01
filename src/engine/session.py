@@ -117,9 +117,8 @@ class AgentSession:
     def notify_voice_active(self, active: bool) -> None:
         """Forward microphone VAD speech state to idle memory and speculative screen priming."""
         self._idle_memory.notify_voice_active(active)
-        self._primer.on_voice_active(
-            active, task_active=self._task_active, need_full=self._need_full_frame
-        )
+        need_full = tp.effective_need_full(self._need_full_frame, self.history.live_image_count())
+        self._primer.on_voice_active(active, task_active=self._task_active, need_full=need_full)
 
     def interrupt(self, reason: str = "interrupted") -> None:
         """Cancel the active SSE stream and release all held keys/buttons immediately."""
@@ -222,8 +221,11 @@ class AgentSession:
         try:
             with trace.span("cap_total"):
                 prefetched, self._prefetched_frame = self._prefetched_frame, None
+                need_full = tp.effective_need_full(
+                    self._need_full_frame, self.history.live_image_count()
+                )
                 frame, self._need_full_frame = await tp.capture_turn_frame(
-                    self.desktop, self._input, prefetched, self._need_full_frame
+                    self.desktop, self._input, prefetched, need_full
                 )
             if frame.trace:
                 trace.merge(frame.trace)

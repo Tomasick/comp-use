@@ -114,13 +114,13 @@ class HarnessConfig:
     active_h: int = 864
     use_grammar: bool = True
     effort: str = "low"
-    temperature: float = 0.3
+    temperature: float = 0.0
     thinking_temperature: float | None = 0.6
-    frequency_penalty: float = 0.25
+    frequency_penalty: float = 0.0
     presence_penalty: float = 0.0
     repetition_penalty: float = 1.0
     penalty_last_n: int = 64
-    reasoning_budget_tokens: int = 512
+    reasoning_budget_tokens: int = 256
     language: str = "en"
     min_press_gap_ms: int = 90
     repeat_cooldown_ms: int = 450
@@ -143,5 +143,5 @@ class HarnessConfig:
     voice_prime_grace_s: float = 2.5
     voice_prime_grace_diff: float = 0.35
     voice_prime_stale_diff: float = 0.05
-    cursor_park: str = "action"
+    cursor_park: str = "direct"
     windows_click_mode: str = "mouse"

@@ -213,3 +213,35 @@ class VoicePrimeTests(unittest.IsolatedAsyncioTestCase):
             reused = await primer.take_primed_frame()
             self.assertEqual(reused is not None, expect_reused, msg=str((age_s, probe_win, pct)))
             self.assertIn(expected_event, events)
+
+    async def test_skips_rewarm_on_consecutive_vad_starts_when_screen_unchanged(self) -> None:
+        clock = [10.0]
+        desktop, inf, events = _FakeDesktop(), _FakeInference(), []
+        cfg = HarnessConfig(voice_prime=True, effort="low")
+        primer = VoiceScreenPrimer(
+            PrimeDeps(ConversationHistory("sys"), inf, desktop, BridgeInputGuard(desktop), cfg),
+            clock_s=lambda: clock[0],
+            on_event=events.append,
+        )
+        primer.on_voice_active(True, task_active=False, need_full=True)
+        await asyncio.sleep(0.08)
+        self.assertEqual(len(inf.requests), 1)
+        self.assertEqual(events, ["voice_prime_ready"])
+
+        clock[0] = 12.0
+        desktop.probe_changed = False
+        primer.on_voice_active(True, task_active=False, need_full=True)
+        await asyncio.sleep(0.08)
+        self.assertEqual(len(inf.requests), 1)
+        self.assertEqual(events, ["voice_prime_ready"])
+
+        clock[0] = 14.0
+        desktop.probe_changed = True
+        primer.on_voice_active(True, task_active=False, need_full=True)
+        await asyncio.sleep(0.08)
+        self.assertEqual(len(inf.requests), 2)
+        self.assertEqual(events, ["voice_prime_ready", "voice_prime_ready"])
+
+        desktop.probe_changed = False
+        reused = await primer.take_primed_frame()
+        self.assertIsNotNone(reused)

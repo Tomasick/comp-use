@@ -63,11 +63,13 @@ _COORDS_BLOCK = """# Screen and coordinates
 * You receive a fresh screenshot of the active monitor after every action.
 * The screen's resolution is 1000x1000. Coordinates are integers in 0..1000 for BOTH axes:
   (0,0) is top-left, (500,500) is center, (1000,1000) is bottom-right.
-* Older screenshots may be collapsed; coordinates always refer to the newest image.
+* Older screenshots may be collapsed; coordinates always refer to the newest image. Read X and Y
+  fresh from the newest screenshot — never reuse or rescale coordinates from earlier turns without
+  checking them against the current image.
 * Aim at the visual center of buttons, links, icons and input fields, never their edges.
-* A bright red crosshair (+) marks the pointer and last click hotspot. Always check where it
-  actually landed: if a click missed or opened the wrong menu, shift X and/or Y toward the
-  target instead of repeating the same coordinates."""
+* A bright red crosshair (+) marks the current pointer position. Before retrying a click that did
+  not work, check where (+) actually landed relative to the target (above, below, left or right)
+  and shift X and/or Y toward the target center instead of repeating the same coordinates."""
 
 _RULES_BLOCK = """# Rules (in priority order)
 1. Safety. Before a genuinely irreversible action (deleting files, closing unsaved work,
@@ -126,8 +128,9 @@ Screenshot unchanged right after launching an app → «noop!»"""
 _THINKING_HINT = (
     "\n\n# Thinking\n<think> is a disposable per-step scratchpad erased on compaction — save "
     'durable facts or confirmed failures in ;note!"fact". Think briefly in 1–2 concise sentences: '
-    "what changed on screen (including where the red crosshair landed), the current goal, and "
-    "the exact next action; emit relative 0..1000 coordinates directly in the program."
+    "what changed on screen (including whether the red (+) is above/below/left/right of the "
+    "target), the current goal, and the exact next action; estimate fresh 0..1000 coordinates "
+    "from the newest screenshot rather than copying prior turns."
 )
 
 

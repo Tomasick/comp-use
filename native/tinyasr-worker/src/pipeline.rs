@@ -17,6 +17,9 @@ use crate::lid::{find_model_files, load_lid_model, resolve_candidates, select_la
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const FRAME_SAMPLES: usize = 512; // 32 ms at 16 kHz (required by Silero VAD)
 pub const FRAME_BYTES: usize = FRAME_SAMPLES * 2;
+const FINISH_SILENCE_PAD_SAMPLES: usize = SAMPLE_RATE as usize;
+const RETRY_LEAD_SILENCE_SAMPLES: usize = (SAMPLE_RATE as usize * 320) / 1000;
+const MAX_SHORT_RETRY_SAMPLES: usize = SAMPLE_RATE as usize * 3;
 
 fn frame_level(frame: &[f32]) -> f32 {
     if frame.is_empty() {
@@ -138,6 +141,36 @@ impl UtteranceText {
     }
 }
 
+fn apply_events_tracking_last(
+    text: &mut UtteranceText,
+    events: Vec<Event>,
+) -> (EventSummary, String) {
+    let mut summary = EventSummary::default();
+    let mut last_nonempty = String::new();
+    for ev in events {
+        let ev_summary = text.apply_events(vec![ev]);
+        if ev_summary.saw_commit {
+            summary.saw_commit = true;
+        }
+        if ev_summary.last_eou_p.is_some() {
+            summary.last_eou_p = ev_summary.last_eou_p;
+        }
+        let cur = text.format();
+        if !cur.is_empty() {
+            last_nonempty = cur;
+        }
+    }
+    (summary, last_nonempty)
+}
+
+fn select_final_text(current: String, fallback: String) -> String {
+    if !current.is_empty() {
+        current
+    } else {
+        fallback
+    }
+}
+
 fn format_words<'a>(words: impl Iterator<Item = &'a Word>) -> String {
     let mut out = String::new();
     for w in words {
@@ -243,6 +276,7 @@ struct InferenceEngine {
     last_silence_streak: usize,
     text: UtteranceText,
     last_emitted: String,
+    short_audio: Vec<f32>,
     finished_id: Arc<AtomicU64>,
 }
 
@@ -305,6 +339,7 @@ impl InferenceEngine {
             last_silence_streak: 0,
             text: UtteranceText::default(),
             last_emitted: String::new(),
+            short_audio: Vec::new(),
             finished_id,
         })
     }
@@ -356,6 +391,7 @@ impl InferenceEngine {
         self.pending.clear();
         self.text.clear();
         self.last_emitted.clear();
+        self.short_audio.clear();
         self.last_silence_streak = 0;
     }
 
@@ -407,6 +443,9 @@ impl InferenceEngine {
             self.last_eou_p = summary.last_eou_p;
         }
         let formatted = self.text.format();
+        if !formatted.is_empty() {
+            self.short_audio.clear();
+        }
         if !formatted.is_empty() && formatted != self.last_emitted {
             self.last_emitted = formatted.clone();
             let stable = self.text.format_stable();
@@ -436,22 +475,83 @@ impl InferenceEngine {
         }
     }
 
+    fn retry_short_utterance(&self, lang: &str) -> (String, f64) {
+        let t0 = Instant::now();
+        let opts = Options {
+            beam: 1,
+            low_cpu: false,
+            ..Options::default()
+        };
+        let Ok(mut session) = Session::new(&self.models, lang, opts) else {
+            return (String::new(), 0.0);
+        };
+        if !self.args.hotwords.is_empty() {
+            let refs: Vec<&str> = self.args.hotwords.iter().map(String::as_str).collect();
+            session.set_context_phrases(&refs, self.args.context_score);
+        }
+        let mut padded = Vec::with_capacity(
+            RETRY_LEAD_SILENCE_SAMPLES + self.short_audio.len() + FINISH_SILENCE_PAD_SAMPLES,
+        );
+        padded.resize(RETRY_LEAD_SILENCE_SAMPLES, 0.0);
+        padded.extend_from_slice(&self.short_audio);
+        padded.resize(padded.len() + FINISH_SILENCE_PAD_SAMPLES, 0.0);
+
+        let mut text = UtteranceText::default();
+        let mut last_nonempty = String::new();
+        for chunk in padded.chunks(self.chunk_samples.max(FRAME_SAMPLES)) {
+            let (_, seen) = apply_events_tracking_last(&mut text, session.push(chunk));
+            if !seen.is_empty() {
+                last_nonempty = seen;
+            }
+        }
+        let (_, seen) = apply_events_tracking_last(&mut text, session.finish());
+        if !seen.is_empty() {
+            last_nonempty = seen;
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        (select_final_text(text.format(), last_nonempty), elapsed_ms)
+    }
+
     fn finish_utterance(&mut self) {
         let Some(id) = self.active_id else {
             return;
         };
         let _ = self.feed_pending();
+        let mut fallback_text = self.text.format();
         let mut infer_ms = 0.0;
         if let Some(mut session) = self.session.take() {
             let t0 = Instant::now();
-            let events = session.finish();
+            if self.text.format().is_empty() {
+                let zeros = vec![0.0f32; FINISH_SILENCE_PAD_SAMPLES];
+                let (pad_summary, seen) =
+                    apply_events_tracking_last(&mut self.text, session.push(&zeros));
+                if pad_summary.last_eou_p.is_some() {
+                    self.last_eou_p = pad_summary.last_eou_p;
+                }
+                if !seen.is_empty() {
+                    fallback_text = seen;
+                }
+                let cur = self.text.format();
+                if !cur.is_empty() {
+                    fallback_text = cur;
+                }
+            }
+            let (summary, _) = apply_events_tracking_last(&mut self.text, session.finish());
             infer_ms = round2_f64(t0.elapsed().as_secs_f64() * 1000.0);
-            let summary = self.text.apply_events(events);
             if summary.last_eou_p.is_some() {
                 self.last_eou_p = summary.last_eou_p;
             }
         }
-        let formatted = self.text.format();
+        let mut formatted = select_final_text(self.text.format(), fallback_text);
+        if formatted.is_empty() && !self.short_audio.is_empty() {
+            let lang = self
+                .active_lang
+                .clone()
+                .unwrap_or_else(|| self.default_lang());
+            let (retried, retry_ms) = self.retry_short_utterance(&lang);
+            infer_ms = round2_f64(infer_ms + retry_ms);
+            formatted = retried;
+        }
         emit(&OutEvent::VoiceEnd {
             raw: &formatted,
             e2e: &formatted,
@@ -479,10 +579,20 @@ impl InferenceEngine {
         if self.lid_pending {
             self.lid_buf.extend_from_slice(&preroll);
         }
+        self.append_short_audio(&preroll);
         self.pending.extend_from_slice(&preroll);
         let _ = self.feed_pending();
         self.check_lid()?;
         Ok(())
+    }
+
+    fn append_short_audio(&mut self, samples: &[f32]) {
+        if !self.text.format().is_empty() || self.short_audio.len() >= MAX_SHORT_RETRY_SAMPLES {
+            return;
+        }
+        let room = MAX_SHORT_RETRY_SAMPLES - self.short_audio.len();
+        let take = samples.len().min(room);
+        self.short_audio.extend_from_slice(&samples[..take]);
     }
 
     fn push_audio_frame(&mut self, frame: [f32; FRAME_SAMPLES], silence_streak: usize, ts: f64) {
@@ -491,6 +601,7 @@ impl InferenceEngine {
         if self.lid_pending {
             self.lid_buf.extend_from_slice(&frame);
         }
+        self.append_short_audio(&frame);
         self.pending.extend_from_slice(&frame);
     }
 
@@ -823,5 +934,49 @@ mod tests {
         assert_eq!(s2.last_eou_p, Some(0.91));
         assert_eq!(ut.format(), "Открой Reddit.");
         assert_eq!(ut.format_stable(), "Открой Reddit.");
+    }
+
+    #[test]
+    fn apply_events_tracking_last_preserves_flushed_partial_before_clear() {
+        let mut ut = UtteranceText::default();
+        let (summary, last_nonempty) = apply_events_tracking_last(
+            &mut ut,
+            vec![
+                Event::Partial {
+                    open: vec![],
+                    tail: vec![word("Привет", false)],
+                },
+                Event::Partial {
+                    open: vec![],
+                    tail: vec![],
+                },
+                Event::Eou { at: 0.5, p: 0.65 },
+            ],
+        );
+        assert!(!summary.saw_commit);
+        assert_eq!(summary.last_eou_p, Some(0.65));
+        assert_eq!(ut.format(), "");
+        assert_eq!(last_nonempty, "Привет");
+
+        let (s2, last2) = apply_events_tracking_last(
+            &mut ut,
+            vec![
+                Event::Commit(vec![word("Хай.", false)]),
+                Event::Partial {
+                    open: vec![],
+                    tail: vec![],
+                },
+            ],
+        );
+        assert!(s2.saw_commit);
+        assert_eq!(ut.format(), "Хай.");
+        assert_eq!(last2, "Хай.");
+    }
+
+    #[test]
+    fn select_final_text_prefers_current_then_fallback() {
+        assert_eq!(select_final_text("Хай.".into(), "Привет".into()), "Хай.");
+        assert_eq!(select_final_text(String::new(), "Привет".into()), "Привет");
+        assert_eq!(select_final_text(String::new(), String::new()), "");
     }
 }

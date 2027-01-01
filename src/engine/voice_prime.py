@@ -141,10 +141,25 @@ class VoiceScreenPrimer:
             completed = True
         return completed and not cancel.is_set()
 
+    async def _has_fresh_primed_frame(self) -> bool:
+        primed = self._primed
+        if primed is None or primed.history_version != self._deps.history.version:
+            return False
+        age_s = max(0.0, self._clock_s() - primed.primed_at_s)
+        if age_s > PRIME_MAX_AGE_S:
+            return False
+        probe = await self._deps.guard.run(self._deps.desktop.capture, probe_only=True)
+        ok, _ = _check_primed_freshness(primed, probe, age_s, self._deps.config)
+        if ok and not probe.changed:
+            self._primed = _PrimedFrame(primed.frame, primed.history_version, self._clock_s())
+        return ok
+
     async def _run_prime(self, cancel: asyncio.Event, *, need_full: bool) -> None:
         try:
             await cancellable_sleep(cancel, PRIME_DEBOUNCE_MS)
             if cancel.is_set():
+                return
+            if await self._has_fresh_primed_frame() or cancel.is_set():
                 return
             frame = await self._deps.guard.run(self._deps.desktop.capture, force=need_full)
             if cancel.is_set() or not frame.changed or frame.path is None:

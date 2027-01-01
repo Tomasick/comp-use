@@ -46,7 +46,9 @@ def _add_session_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
         action="store_false",
         default=cfg.voice_prime,
     )
-    parser.add_argument("--cursor-park", default=cfg.cursor_park, choices=["task", "action"])
+    parser.add_argument(
+        "--cursor-park", default=cfg.cursor_park, choices=["direct", "task", "action"]
+    )
     parser.add_argument("--windows-click", default=cfg.windows_click_mode, choices=["mouse", "pen"])
     parser.set_defaults(
         thumb_w=cfg.thumb_w,

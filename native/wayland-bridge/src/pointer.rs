@@ -14,6 +14,7 @@ use crate::hyprland;
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
+const WARP_SETTLE_MS: u64 = 15;
 
 fn button_code(button: u8) -> u32 {
     match button {
@@ -34,8 +35,9 @@ pub fn resolve_agent_target(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CursorParkMode {
-    Task,
     #[default]
+    Direct,
+    Task,
     Action,
 }
 
@@ -66,8 +68,27 @@ impl PointerController {
         }
     }
 
-    pub fn agent_pos(&self) -> Option<(i32, i32)> {
-        self.agent_pos
+    pub fn cursor_for_capture(&self) -> Option<(i32, i32)> {
+        if self.park_mode == CursorParkMode::Direct {
+            hyprland::cursorpos().ok().or(self.agent_pos)
+        } else {
+            self.agent_pos
+        }
+    }
+
+    fn resolve_target(&self, pos: Option<(i32, i32)>) -> Result<(i32, i32), String> {
+        if let Some(p) = pos {
+            return Ok(p);
+        }
+        if self.park_mode == CursorParkMode::Direct {
+            return hyprland::cursorpos()
+                .ok()
+                .or(self.agent_pos)
+                .ok_or_else(|| {
+                    "agent virtual cursor has no position yet; specify X,Y coordinates".to_string()
+                });
+        }
+        resolve_agent_target(pos, self.agent_pos)
     }
 
     fn flush(&self) {
@@ -117,8 +138,10 @@ impl PointerController {
     }
 
     pub fn move_virtual(&mut self, x: i32, y: i32) -> Result<(), String> {
-        if self.park_mode == CursorParkMode::Task || self.held_button.is_some() {
-            self.ensure_user_cursor_saved();
+        if self.park_mode != CursorParkMode::Action || self.held_button.is_some() {
+            if self.park_mode == CursorParkMode::Task {
+                self.ensure_user_cursor_saved();
+            }
             return self.warp_instant(x, y);
         }
         self.agent_pos = Some((x, y));
@@ -132,11 +155,13 @@ impl PointerController {
         down: bool,
         abort: &AtomicU8,
     ) -> Result<(), String> {
-        let (tx, ty) = resolve_agent_target(pos, self.agent_pos)?;
+        let (tx, ty) = self.resolve_target(pos)?;
         if down {
-            self.ensure_user_cursor_saved();
+            if self.park_mode != CursorParkMode::Direct {
+                self.ensure_user_cursor_saved();
+            }
             self.warp_instant(tx, ty)?;
-            thread::sleep(Duration::from_millis(6));
+            thread::sleep(Duration::from_millis(WARP_SETTLE_MS));
         } else if pos.is_some() || self.held_button.is_none() {
             self.warp_instant(tx, ty)?;
             thread::sleep(Duration::from_millis(4));
@@ -169,17 +194,18 @@ impl PointerController {
         abort: &AtomicU8,
     ) -> Result<(), String> {
         let code = button_code(btn);
-        let (tx, ty) = resolve_agent_target(pos, self.agent_pos)?;
-        let saved = if self.park_mode == CursorParkMode::Task {
-            self.ensure_user_cursor_saved();
-            None
-        } else if self.held_button.is_none() {
-            self.capture_user_cursor()
-        } else {
-            None
+        let (tx, ty) = self.resolve_target(pos)?;
+        let saved = match self.park_mode {
+            CursorParkMode::Direct => None,
+            CursorParkMode::Task => {
+                self.ensure_user_cursor_saved();
+                None
+            }
+            CursorParkMode::Action if self.held_button.is_none() => self.capture_user_cursor(),
+            CursorParkMode::Action => None,
         };
         self.warp_instant(tx, ty)?;
-        thread::sleep(Duration::from_millis(6));
+        thread::sleep(Duration::from_millis(WARP_SETTLE_MS));
         for i in 0..count.max(1) {
             if abort.load(Ordering::Acquire) != failsafe::ABORT_NONE {
                 break;
@@ -208,16 +234,17 @@ impl PointerController {
         y2: i32,
         abort: &AtomicU8,
     ) -> Result<(), String> {
-        let saved = if self.park_mode == CursorParkMode::Task {
-            self.ensure_user_cursor_saved();
-            None
-        } else if self.held_button.is_none() {
-            self.capture_user_cursor()
-        } else {
-            None
+        let saved = match self.park_mode {
+            CursorParkMode::Direct => None,
+            CursorParkMode::Task => {
+                self.ensure_user_cursor_saved();
+                None
+            }
+            CursorParkMode::Action if self.held_button.is_none() => self.capture_user_cursor(),
+            CursorParkMode::Action => None,
         };
         self.warp_instant(x1, y1)?;
-        thread::sleep(Duration::from_millis(6));
+        thread::sleep(Duration::from_millis(WARP_SETTLE_MS));
         self.vp.button(self.time_ms(), button_code(1), wl_pointer::ButtonState::Pressed);
         self.vp.frame();
         self.sync_wayland();
@@ -247,17 +274,18 @@ impl PointerController {
         abort: &AtomicU8,
     ) -> Result<(), String> {
         let clamped = delta.clamp(-10, 10);
-        let (tx, ty) = resolve_agent_target(pos, self.agent_pos)?;
-        let saved = if self.park_mode == CursorParkMode::Task {
-            self.ensure_user_cursor_saved();
-            None
-        } else if self.held_button.is_none() {
-            self.capture_user_cursor()
-        } else {
-            None
+        let (tx, ty) = self.resolve_target(pos)?;
+        let saved = match self.park_mode {
+            CursorParkMode::Direct => None,
+            CursorParkMode::Task => {
+                self.ensure_user_cursor_saved();
+                None
+            }
+            CursorParkMode::Action if self.held_button.is_none() => self.capture_user_cursor(),
+            CursorParkMode::Action => None,
         };
         self.warp_instant(tx, ty)?;
-        thread::sleep(Duration::from_millis(6));
+        thread::sleep(Duration::from_millis(WARP_SETTLE_MS));
         if clamped != 0 {
             // RIL: positive = scroll up, negative = scroll down.
             // Wayland VerticalScroll: negative = scroll up, positive = scroll down.
@@ -284,7 +312,9 @@ impl PointerController {
             self.sync_wayland();
         }
         let saved = self.saved_user_pos.take();
-        self.restore_user_cursor(saved, skip_cursor_restore);
+        if self.park_mode != CursorParkMode::Direct {
+            self.restore_user_cursor(saved, skip_cursor_restore);
+        }
         self.agent_pos = None;
     }
 }
@@ -302,6 +332,9 @@ mod tests {
 
     #[test]
     fn cursor_park_mode_controls_per_action_restore() {
+        assert_eq!(CursorParkMode::default(), CursorParkMode::Direct);
+        assert!(!should_restore_after_action(CursorParkMode::Direct, false));
+        assert!(!should_restore_after_action(CursorParkMode::Direct, true));
         assert!(!should_restore_after_action(CursorParkMode::Task, false));
         assert!(!should_restore_after_action(CursorParkMode::Task, true));
         assert!(should_restore_after_action(CursorParkMode::Action, false));

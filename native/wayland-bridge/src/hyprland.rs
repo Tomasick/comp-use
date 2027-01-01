@@ -79,6 +79,10 @@ pub fn parse_cursorpos(raw: &str) -> Result<(i32, i32), String> {
     Ok((x, y))
 }
 
+pub fn cursorpos() -> Result<(i32, i32), String> {
+    parse_cursorpos(&query("cursorpos")?)
+}
+
 pub fn parse_follow_mouse(raw: &str) -> Option<i32> {
     raw.lines()
         .find_map(|line| line.trim().strip_prefix("int:")?.trim().parse::<i32>().ok())

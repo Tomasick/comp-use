@@ -17,7 +17,7 @@ def build_bridge_cmd(
     *,
     double_esc_ms: int = 450,
     mouse_override: bool = False,
-    cursor_park: str = "action",
+    cursor_park: str = "direct",
 ) -> list[str]:
     """Build the argv list used to launch `wayland-bridge`."""
     cmd = [
@@ -56,7 +56,7 @@ class UnixBridgeClient(StreamBridgeClient):
         )
         self.double_esc_ms = double_esc_ms
         self.mouse_override = mouse_override
-        self.cursor_park = "action"
+        self.cursor_park = "direct"
 
     def start(self) -> None:
         """Spawn the daemon and open the NDJSON Unix socket."""

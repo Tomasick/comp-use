@@ -255,6 +255,13 @@ class AppConfigTest(unittest.TestCase):
             bad_split.write_text('[stt]\nstream_split = "chaos"\n', encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_app_config(bad_split)
+            bad_park = Path(tmp) / "bad_park.toml"
+            bad_park.write_text('[session]\ncursor_park = "teleport"\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_app_config(bad_park)
+            good_park = Path(tmp) / "good_park.toml"
+            good_park.write_text('[session]\ncursor_park = "direct"\n', encoding="utf-8")
+            self.assertEqual(load_app_config(good_park).cursor_park, "direct")
 
 
 if __name__ == "__main__":

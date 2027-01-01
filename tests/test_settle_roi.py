@@ -90,7 +90,7 @@ class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
             app_cfg = load_app_config(cfg_file)
             self.assertEqual((app_cfg.thumb_w, app_cfg.thumb_h), (512, 288))
             self.assertTrue(app_cfg.voice_prime)
-            self.assertEqual(app_cfg.cursor_park, "action")
+            self.assertEqual(app_cfg.cursor_park, "direct")
             self.assertEqual(app_cfg.windows_click_mode, "mouse")
 
             args = parse_cli_args(
@@ -123,3 +123,6 @@ class SettleRoiTests(unittest.IsolatedAsyncioTestCase):
                 args = parse_cli_args(None)
         self.assertEqual(args.monitor, "DP-1")
         self.assertEqual(args.cursor_park, "task")
+        for mode in ("direct", "task", "action"):
+            parsed = parse_cli_args(["chat", "--cursor-park", mode])
+            self.assertEqual(parsed.cursor_park, mode)

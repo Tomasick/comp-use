@@ -65,19 +65,19 @@ extra_path = []
 effort = "low"
 
 # Maximum reasoning token budget per turn when effort != "off" (0 disables the cap).
-reasoning_budget = 128
+reasoning_budget = 256
 
 # Enforce UTF-8 GBNF grammar for RIL action output (recommended for reliability).
 use_grammar = true
 
 # Action decoding temperature (lower = more deterministic clicks/coords).
-temperature = 0.3
+temperature = 0.0
 
 # Thinking/reasoning phase temperature (used when effort != "off").
 thinking_temperature = 0.6
 
 # Repetition/penalty controls forwarded to Basalt.
-frequency_penalty = 0.25
+frequency_penalty = 0.0
 presence_penalty = 0.0
 repetition_penalty = 1.0
 penalty_last_n = 64
@@ -93,7 +93,7 @@ max_turns = 100
 double_esc_ms = 450
 
 # Abort active task automatically when physical mouse is moved during agent actions.
-mouse_override = false
+mouse_override = true
 
 # Background 3-level memory management (Level 2 tail warmup + Level 3 dynamic rebake).
 idle_compaction = true
@@ -111,8 +111,8 @@ voice_prime_grace_s = 2.5
 voice_prime_grace_diff = 0.35
 voice_prime_stale_diff = 0.05
 
-# Wayland cursor parking policy: "task" (keep cursor during task, restore on finish) | "action" (restore after every click).
-cursor_park = "action"
+# Wayland cursor policy: "direct" (move real cursor & keep focus) | "task" (restore on finish) | "action" (restore after every click).
+cursor_park = "direct"
 
 # Windows single left-click injection mode: "mouse" (SendInput) | "pen" (InjectSyntheticPointerInput hook).
 windows_click_mode = "mouse"

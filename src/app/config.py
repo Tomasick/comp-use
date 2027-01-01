@@ -25,7 +25,7 @@ VALID_MODES = frozenset({"voice", "chat", "look"})
 VALID_EFFORTS = frozenset({"off", "low", "high"})
 VALID_LANGUAGES = frozenset({"en", "ru"})
 VALID_BACKENDS = frozenset({"auto", "hyprland", "windows"})
-VALID_CURSOR_PARKS = frozenset({"task", "action"})
+VALID_CURSOR_PARKS = frozenset({"direct", "task", "action"})
 VALID_WIN_CLICK_MODES = frozenset({"mouse", "pen"})
 
 
@@ -53,11 +53,11 @@ class AppConfig:
     basalt_auto_start: bool = True
     basalt_extra_path: tuple[str, ...] = ()
     effort: str = "low"
-    reasoning_budget: int = 512
+    reasoning_budget: int = 256
     use_grammar: bool = True
-    temperature: float = 0.3
+    temperature: float = 0.0
     thinking_temperature: float = 0.6
-    frequency_penalty: float = 0.25
+    frequency_penalty: float = 0.0
     presence_penalty: float = 0.0
     repetition_penalty: float = 1.0
     penalty_last_n: int = 64
@@ -75,7 +75,7 @@ class AppConfig:
     voice_prime_grace_s: float = 2.5
     voice_prime_grace_diff: float = 0.35
     voice_prime_stale_diff: float = 0.05
-    cursor_park: str = "action"
+    cursor_park: str = "direct"
     windows_click_mode: str = "mouse"
     hud_enabled: bool = False
     hud_auto_launch: bool = True
@@ -176,11 +176,11 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
     mdl, ses = _section(data, "model"), _section(data, "session")
     return {
         "effort": str(mdl.get("effort", "low")).strip().lower(),
-        "reasoning_budget": int(mdl.get("reasoning_budget", 512)),
+        "reasoning_budget": int(mdl.get("reasoning_budget", 256)),
         "use_grammar": bool(mdl.get("use_grammar", True)),
-        "temperature": float(mdl.get("temperature", 0.3)),
+        "temperature": float(mdl.get("temperature", 0.0)),
         "thinking_temperature": float(mdl.get("thinking_temperature", 0.6)),
-        "frequency_penalty": float(mdl.get("frequency_penalty", 0.25)),
+        "frequency_penalty": float(mdl.get("frequency_penalty", 0.0)),
         "presence_penalty": float(mdl.get("presence_penalty", 0.0)),
         "repetition_penalty": float(mdl.get("repetition_penalty", 1.0)),
         "penalty_last_n": int(mdl.get("penalty_last_n", 64)),
@@ -198,7 +198,7 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
         "voice_prime_grace_s": float(ses.get("voice_prime_grace_s", 2.5)),
         "voice_prime_grace_diff": float(ses.get("voice_prime_grace_diff", 0.35)),
         "voice_prime_stale_diff": float(ses.get("voice_prime_stale_diff", 0.05)),
-        "cursor_park": str(ses.get("cursor_park", "action")).strip().lower(),
+        "cursor_park": str(ses.get("cursor_park", "direct")).strip().lower(),
         "windows_click_mode": str(ses.get("windows_click_mode", "mouse")).strip().lower(),
     }
 

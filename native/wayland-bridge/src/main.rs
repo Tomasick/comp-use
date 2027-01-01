@@ -224,7 +224,7 @@ where
         shm_dir: PathBuf::from(format!("/dev/shm/comp-use-bridge-{}", process::id())),
         double_esc_ms: 450,
         mouse_override: false,
-        cursor_park: CursorParkMode::Action,
+        cursor_park: CursorParkMode::Direct,
     };
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
@@ -253,8 +253,10 @@ where
             "--cursor-park" => {
                 if let Some(v) = iter.next() {
                     cfg.cursor_park = match v.as_ref() {
+                        "direct" => CursorParkMode::Direct,
+                        "task" => CursorParkMode::Task,
                         "action" => CursorParkMode::Action,
-                        _ => CursorParkMode::Task,
+                        _ => CursorParkMode::Direct,
                     };
                 }
             }
@@ -343,7 +345,7 @@ fn handle_request(
                 let mgr = state.screencopy.clone().ok_or("missing zwlr_screencopy_manager_v1")?;
                 let shm = state.shm.clone().ok_or("missing wl_shm")?;
                 let meta_start_ns = mono_ns();
-                let cursor = pointer.agent_pos();
+                let cursor = pointer.cursor_for_capture();
                 let mon_opt = state.ensure_monitor(&name);
                 let meta_dur_ns = (mono_ns() - meta_start_ns).max(0);
                 let cursor_ctx = (cursor, mon_opt.as_ref());
@@ -693,7 +695,9 @@ mod tests {
         assert!(enabled.mouse_override);
         let disabled = parse_args_from(["--mouse-override", "--no-mouse-override"]);
         assert!(!disabled.mouse_override);
-        assert_eq!(def.cursor_park, CursorParkMode::Action);
+        assert_eq!(def.cursor_park, CursorParkMode::Direct);
+        let direct_park = parse_args_from(["--cursor-park", "direct"]);
+        assert_eq!(direct_park.cursor_park, CursorParkMode::Direct);
         let action_park = parse_args_from(["--cursor-park", "action"]);
         assert_eq!(action_park.cursor_park, CursorParkMode::Action);
         let task_park = parse_args_from(["--cursor-park", "task"]);
