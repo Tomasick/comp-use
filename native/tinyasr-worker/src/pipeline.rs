@@ -19,6 +19,7 @@ pub const FRAME_SAMPLES: usize = 512; // 32 ms at 16 kHz (required by Silero VAD
 pub const FRAME_BYTES: usize = FRAME_SAMPLES * 2;
 const FINISH_SILENCE_PAD_SAMPLES: usize = SAMPLE_RATE as usize;
 const RETRY_LEAD_SILENCE_SAMPLES: usize = (SAMPLE_RATE as usize * 320) / 1000;
+const PROBE_TRAIL_SILENCE_SAMPLES: usize = (SAMPLE_RATE as usize * 320) / 1000;
 const MAX_SHORT_RETRY_SAMPLES: usize = SAMPLE_RATE as usize * 3;
 
 fn frame_level(frame: &[f32]) -> f32 {
@@ -139,6 +140,26 @@ impl UtteranceText {
     fn format_stable(&self) -> String {
         format_words(self.committed.iter())
     }
+
+    fn format_open(&self) -> String {
+        format_words(self.committed.iter().chain(self.partial_open.iter()))
+    }
+
+    fn format_tail(&self) -> String {
+        format_words(self.partial_tail.iter())
+    }
+}
+
+fn should_probe_short_silence(
+    text_empty: bool,
+    already_probed: bool,
+    silence_streak: usize,
+    short_samples: usize,
+) -> bool {
+    text_empty
+        && !already_probed
+        && silence_streak >= ms_to_frames(128)
+        && short_samples >= ms_to_frames(160) * FRAME_SAMPLES
 }
 
 fn apply_events_tracking_last(
@@ -200,6 +221,10 @@ enum OutEvent<'a> {
         e2e: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         stable: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        open: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tail: Option<&'a str>,
         ts: f64,
         mono_ns: u64,
         infer_ms: f64,
@@ -277,6 +302,7 @@ struct InferenceEngine {
     text: UtteranceText,
     last_emitted: String,
     short_audio: Vec<f32>,
+    short_probed: bool,
     finished_id: Arc<AtomicU64>,
 }
 
@@ -340,6 +366,7 @@ impl InferenceEngine {
             text: UtteranceText::default(),
             last_emitted: String::new(),
             short_audio: Vec::new(),
+            short_probed: false,
             finished_id,
         })
     }
@@ -392,6 +419,7 @@ impl InferenceEngine {
         self.text.clear();
         self.last_emitted.clear();
         self.short_audio.clear();
+        self.short_probed = false;
         self.last_silence_streak = 0;
     }
 
@@ -449,10 +477,14 @@ impl InferenceEngine {
         if !formatted.is_empty() && formatted != self.last_emitted {
             self.last_emitted = formatted.clone();
             let stable = self.text.format_stable();
+            let open = self.text.format_open();
+            let tail = self.text.format_tail();
             emit(&OutEvent::Partial {
                 raw: &formatted,
                 e2e: &formatted,
                 stable: (!stable.is_empty()).then_some(stable.as_str()),
+                open: (!open.is_empty()).then_some(open.as_str()),
+                tail: (!tail.is_empty()).then_some(tail.as_str()),
                 ts: self.last_ts,
                 mono_ns: mono_ns(),
                 infer_ms,
@@ -475,7 +507,7 @@ impl InferenceEngine {
         }
     }
 
-    fn retry_short_utterance(&self, lang: &str) -> (String, f64) {
+    fn decode_short_audio(&self, lang: &str, trail_pad_samples: usize) -> (String, f64) {
         let t0 = Instant::now();
         let opts = Options {
             beam: 1,
@@ -490,11 +522,11 @@ impl InferenceEngine {
             session.set_context_phrases(&refs, self.args.context_score);
         }
         let mut padded = Vec::with_capacity(
-            RETRY_LEAD_SILENCE_SAMPLES + self.short_audio.len() + FINISH_SILENCE_PAD_SAMPLES,
+            RETRY_LEAD_SILENCE_SAMPLES + self.short_audio.len() + trail_pad_samples,
         );
         padded.resize(RETRY_LEAD_SILENCE_SAMPLES, 0.0);
         padded.extend_from_slice(&self.short_audio);
-        padded.resize(padded.len() + FINISH_SILENCE_PAD_SAMPLES, 0.0);
+        padded.resize(padded.len() + trail_pad_samples, 0.0);
 
         let mut text = UtteranceText::default();
         let mut last_nonempty = String::new();
@@ -510,6 +542,35 @@ impl InferenceEngine {
         }
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         (select_final_text(text.format(), last_nonempty), elapsed_ms)
+    }
+
+    fn retry_short_utterance(&self, lang: &str) -> (String, f64) {
+        self.decode_short_audio(lang, FINISH_SILENCE_PAD_SAMPLES)
+    }
+
+    fn probe_short_utterance(&mut self) {
+        self.short_probed = true;
+        let lang = self
+            .active_lang
+            .clone()
+            .unwrap_or_else(|| self.default_lang());
+        let (probed, infer_ms) = self.decode_short_audio(&lang, PROBE_TRAIL_SILENCE_SAMPLES);
+        if !probed.is_empty() && probed != self.last_emitted {
+            self.last_emitted = probed.clone();
+            emit(&OutEvent::Partial {
+                raw: &probed,
+                e2e: &probed,
+                stable: None,
+                open: None,
+                tail: Some(&probed),
+                ts: self.last_ts,
+                mono_ns: mono_ns(),
+                infer_ms: round2_f64(infer_ms),
+                lang: self.active_lang.as_deref(),
+                lid_prob: self.active_lid_prob,
+                eou_p: self.last_eou_p.map(round3),
+            });
+        }
     }
 
     fn finish_utterance(&mut self) {
@@ -612,6 +673,14 @@ impl InferenceEngine {
         let mut summary = EventSummary::default();
         if self.pending.len() >= self.chunk_samples {
             summary = self.feed_pending();
+        }
+        if should_probe_short_silence(
+            self.text.format().is_empty(),
+            self.short_probed,
+            self.last_silence_streak,
+            self.short_audio.len(),
+        ) {
+            self.probe_short_utterance();
         }
         let fast_eou = self.args.eou
             && self.last_silence_streak > 0
@@ -978,5 +1047,44 @@ mod tests {
         assert_eq!(select_final_text("Хай.".into(), "Привет".into()), "Хай.");
         assert_eq!(select_final_text(String::new(), "Привет".into()), "Привет");
         assert_eq!(select_final_text(String::new(), String::new()), "");
+    }
+
+    #[test]
+    fn utterance_text_formats_open_and_tail_separately() {
+        let mut ut = UtteranceText::default();
+        ut.apply_events(vec![Event::Partial {
+            open: vec![word("Зайди", false), word("на", false)],
+            tail: vec![word("YouTube", false)],
+        }]);
+        assert_eq!(ut.format_open(), "Зайди на");
+        assert_eq!(ut.format_tail(), "YouTube");
+
+        ut.apply_events(vec![
+            Event::Commit(vec![word("Зайди", false), word("на", false)]),
+            Event::Partial {
+                open: vec![word("YouTube", false)],
+                tail: vec![word("открой", false)],
+            },
+        ]);
+        assert_eq!(ut.format_open(), "Зайди на YouTube");
+        assert_eq!(ut.format_tail(), "открой");
+
+        ut.apply_events(vec![Event::Replace(vec![
+            word("Открой", false),
+            word("подписки.", false),
+        ])]);
+        assert_eq!(ut.format_open(), "Открой подписки.");
+        assert_eq!(ut.format_tail(), "");
+    }
+
+    #[test]
+    fn should_probe_short_silence_respects_boundaries() {
+        let min_sil = ms_to_frames(128);
+        let min_samples = ms_to_frames(160) * FRAME_SAMPLES;
+        assert!(should_probe_short_silence(true, false, min_sil, min_samples));
+        assert!(!should_probe_short_silence(false, false, min_sil, min_samples));
+        assert!(!should_probe_short_silence(true, true, min_sil, min_samples));
+        assert!(!should_probe_short_silence(true, false, min_sil - 1, min_samples));
+        assert!(!should_probe_short_silence(true, false, min_sil, min_samples - 1));
     }
 }
