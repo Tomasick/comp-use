@@ -196,28 +196,37 @@ class _WorkerState:
             self.ctx = None
 
 
+def _dispatch_cmd(state: _WorkerState, msg: dict[str, Any]) -> bool:
+    cmd = msg.get("cmd")
+    with state.cmd_cv:
+        if cmd == "quit":
+            state.stop = True
+            state.cmd_cv.notify_all()
+            return False
+        if cmd == "cancel":
+            state.cancel_id = max(state.cancel_id, int(msg.get("id", 0)))
+            state.pending.clear()
+            state.cmd_cv.notify_all()
+        elif cmd == "synth":
+            state.pending.append(msg)
+            state.cmd_cv.notify_all()
+    return True
+
+
 def _reader_loop(state: _WorkerState) -> None:
-    for line in sys.stdin:
-        raw = line.strip()
-        if not raw:
-            continue
-        try:
-            msg = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-        cmd = msg.get("cmd")
-        with state.cmd_cv:
-            if cmd == "quit":
-                state.stop = True
-                state.cmd_cv.notify_all()
+    try:
+        for line in sys.stdin:
+            raw = line.strip()
+            if not raw:
+                continue
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not _dispatch_cmd(state, msg):
                 return
-            if cmd == "cancel":
-                state.cancel_id = max(state.cancel_id, int(msg.get("id", 0)))
-                state.pending.clear()
-                state.cmd_cv.notify_all()
-            elif cmd == "synth":
-                state.pending.append(msg)
-                state.cmd_cv.notify_all()
+    except (OSError, ValueError):
+        pass
     with state.cmd_cv:
         state.stop = True
         state.cmd_cv.notify_all()
@@ -255,6 +264,8 @@ def main() -> int:
                     break
                 msg = state.pending.pop(0)
             state.handle_synth(msg)
+    except KeyboardInterrupt:
+        return 0
     finally:
         state.close()
     return 0

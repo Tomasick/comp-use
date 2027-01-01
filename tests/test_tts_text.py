@@ -35,7 +35,7 @@ class TtsTextTests(unittest.TestCase):
         )
 
     def test_chunker_streams_and_deduplicates_final(self) -> None:
-        chunker = TtsChunker()
+        chunker = TtsChunker(min_chars=12)
         out1 = chunker.feed_delta("Первое предложение готово. ")
         self.assertEqual(out1, ["Первое предложение готово."])
         out2 = chunker.feed_delta("Второе ещё пишется")
@@ -52,12 +52,23 @@ class TtsTextTests(unittest.TestCase):
         )
 
     def test_chunker_reset_clears_buffer(self) -> None:
-        chunker = TtsChunker()
+        chunker = TtsChunker(min_chars=12)
         self.assertEqual(chunker.feed_delta("Старый хвост"), [])
         self.assertEqual(
             chunker.feed_delta("Новая фраза уже здесь!", reset=True), ["Новая фраза уже здесь!"]
         )
         self.assertEqual(chunker.finish("Новая фраза уже здесь!"), [])
+
+    def test_chunker_avoids_four_word_micro_chunk_on_ellipsis(self) -> None:
+        text = (
+            "Это видео тридцать четыре минуты... точнее двадцать две минуты — "
+            "чистка ушей, массаж ушей и поддувание."
+        )
+        chunks = TtsChunker().finish(text)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertGreater(len(chunks[0]), 40)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 90, f"chunk too long: {len(chunk)} -> {chunk!r}")
 
     def test_chunker_splits_long_multi_clause_russian_sentence(self) -> None:
         long_text = (
@@ -69,9 +80,9 @@ class TtsTextTests(unittest.TestCase):
         )
         chunker = TtsChunker()
         chunks = chunker.finish(long_text)
-        self.assertGreaterEqual(len(chunks), 3)
+        self.assertGreaterEqual(len(chunks), 4)
         for chunk in chunks:
-            self.assertLessEqual(len(chunk), 120, f"chunk too long: {len(chunk)} -> {chunk!r}")
+            self.assertLessEqual(len(chunk), 90, f"chunk too long: {len(chunk)} -> {chunk!r}")
         self.assertEqual(" ".join(chunks).split(), long_text.split())
 
 

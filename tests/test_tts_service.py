@@ -82,10 +82,12 @@ class TtsServiceTests(unittest.IsolatedAsyncioTestCase):
         svc = AsyncTtsService(backend, player, language="ru")
         await svc.start()
         try:
-            svc.on_answer_delta("Первое предложение готово. ", reset=True)
-            svc.on_answer_final("Первое предложение готово. Второй хвост.")
+            first = "Первое достаточно длинное предложение уже полностью готово. "
+            tail = "Второе предложение тоже дописано до конца."
+            svc.on_answer_delta(first, reset=True)
+            svc.on_answer_final(first + tail)
             await svc.wait_idle(timeout_s=2.0)
-            self.assertEqual(backend.calls, ["Первое предложение готово.", "Второй хвост."])
+            self.assertEqual(backend.calls, [first.strip(), tail])
             self.assertEqual(len(player.played), 2)
         finally:
             await svc.close()
@@ -99,7 +101,10 @@ class TtsServiceTests(unittest.IsolatedAsyncioTestCase):
         svc.set_speaking_hook(speaking_states.append)
         await svc.start()
         try:
-            svc.on_answer_final("Первое предложение готово. Второе предложение тоже готово.")
+            svc.on_answer_final(
+                "Первое достаточно длинное предложение уже полностью готово. "
+                "Второе достаточно длинное предложение тоже полностью готово."
+            )
             await svc.wait_idle(timeout_s=2.0)
             self.assertEqual(len(player.played), 2)
             self.assertLess(
