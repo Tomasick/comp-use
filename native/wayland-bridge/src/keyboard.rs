@@ -38,6 +38,12 @@ const MOD_SHIFT: u32 = 1 << 0;
 const MOD_CTRL: u32 = 1 << 2;
 const MOD_ALT: u32 = 1 << 3;
 const MOD_SUPER: u32 = 1 << 6;
+const MOD_EVDEV: &[(u32, u32)] = &[
+    (MOD_SHIFT, 42),
+    (MOD_CTRL, 29),
+    (MOD_ALT, 56),
+    (MOD_SUPER, 125),
+];
 const GROUP_US: u32 = 0;
 const GROUP_RU: u32 = 1;
 const DYN_EVDEV_CODE: u32 = 195; // unassigned in Linux input-event-codes.h
@@ -278,6 +284,22 @@ fn should_emit_mods(last: Option<(u32, u32)>, mods: u32, group: u32) -> bool {
     last != Some((mods, group))
 }
 
+fn modifier_key_transitions(prev_mods: u32, next_mods: u32) -> (Vec<u32>, Vec<u32>) {
+    let mut to_press = Vec::new();
+    let mut to_release = Vec::new();
+    for &(bit, code) in MOD_EVDEV {
+        if prev_mods & bit == 0 && next_mods & bit != 0 {
+            to_press.push(code);
+        }
+    }
+    for &(bit, code) in MOD_EVDEV.iter().rev() {
+        if prev_mods & bit != 0 && next_mods & bit == 0 {
+            to_release.push(code);
+        }
+    }
+    (to_press, to_release)
+}
+
 fn post_type_mods(held_mods: u32, current_group: u32) -> (u32, u32) {
     // Strip transient Shift while keeping the active XKB group sticky across streamed chunks.
     (held_mods & !MOD_SHIFT, current_group)
@@ -328,6 +350,14 @@ impl KeyboardController {
     fn set_mods(&mut self, mods: u32, group: u32) {
         if !should_emit_mods(self.last_mods, mods, group) {
             return;
+        }
+        let prev_mods = self.last_mods.map_or(0, |(m, _)| m);
+        let (to_press, to_release) = modifier_key_transitions(prev_mods, mods);
+        for code in to_press {
+            self.vk.key(self.time_ms(), code, KeyState::Pressed.into());
+        }
+        for code in to_release {
+            self.vk.key(self.time_ms(), code, KeyState::Released.into());
         }
         self.vk.modifiers(mods, 0, 0, group);
         self.sync_wayland();
@@ -494,7 +524,7 @@ impl KeyboardController {
         if released_any {
             self.flush();
         }
-        if self.held_mods != 0 {
+        if self.held_mods != 0 || self.last_mods.is_some_and(|(m, _)| m != 0) {
             self.held_mods = 0;
             self.set_mods(0, GROUP_US);
         }
@@ -539,6 +569,25 @@ mod tests {
         assert!(!should_emit_mods(Some((0, GROUP_US)), 0, GROUP_US));
         assert!(should_emit_mods(Some((0, GROUP_US)), MOD_SHIFT, GROUP_US));
         assert!(should_emit_mods(Some((0, GROUP_US)), 0, GROUP_RU));
+    }
+
+    #[test]
+    fn modifier_key_transitions_presses_and_releases_in_order() {
+        let (press, rel) = modifier_key_transitions(0, MOD_CTRL | MOD_SHIFT);
+        assert_eq!(press, vec![42, 29]);
+        assert!(rel.is_empty());
+
+        let (press, rel) = modifier_key_transitions(MOD_CTRL | MOD_SHIFT, MOD_ALT);
+        assert_eq!(press, vec![56]);
+        assert_eq!(rel, vec![29, 42]);
+
+        let (press, rel) = modifier_key_transitions(MOD_CTRL | MOD_SHIFT, 0);
+        assert!(press.is_empty());
+        assert_eq!(rel, vec![29, 42]);
+
+        let (press, rel) = modifier_key_transitions(MOD_SHIFT, MOD_SHIFT);
+        assert!(press.is_empty());
+        assert!(rel.is_empty());
     }
 
     #[test]

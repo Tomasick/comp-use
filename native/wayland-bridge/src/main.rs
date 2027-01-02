@@ -339,6 +339,7 @@ fn handle_request(
             thumb_h,
             focus,
             focus_radius,
+            capture_format,
         } => {
             let res = (|| {
                 let (name, output) = state.find_output(monitor.as_deref())?;
@@ -357,6 +358,10 @@ fn handle_request(
                     thumb_dims,
                     focus: focus.map(|[x, y]| (x, y)),
                     focus_radius: focus_radius.unwrap_or(16),
+                    capture_format: match capture_format.as_deref() {
+                        Some("bmp") => capture::CaptureFormat::Bmp,
+                        _ => capture::CaptureFormat::Cshm,
+                    },
                 };
                 let hud_guard = if encode_cached && capturer.has_cached_grab(&name) {
                     None
@@ -435,7 +440,7 @@ fn handle_request(
         }
         Request::Move { x, y } => {
             let s = mono_ns();
-            match pointer.move_virtual(x, y) {
+            match pointer.move_virtual(x, y, abort_reason.as_ref()) {
                 Ok(()) => input_ok(bridge_in, s, "move"),
                 Err(e) => Response::err(e),
             }
@@ -534,6 +539,19 @@ fn handle_request(
     (resp, false)
 }
 
+static TERM_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_term_signal(_: libc::c_int) {
+    TERM_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+fn install_signal_handlers() {
+    unsafe {
+        libc::signal(libc::SIGINT, handle_term_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, handle_term_signal as *const () as libc::sighandler_t);
+    }
+}
+
 fn serve_client(
     stream: UnixStream,
     conn: &Connection,
@@ -553,6 +571,9 @@ fn serve_client(
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     loop {
+        if TERM_REQUESTED.load(Ordering::Relaxed) {
+            return true;
+        }
         let code = abort_reason.swap(failsafe::ABORT_NONE, Ordering::SeqCst);
         if code != failsafe::ABORT_NONE {
             keyboard.release_all();
@@ -615,6 +636,7 @@ fn serve_client(
 }
 
 fn main() {
+    install_signal_handlers();
     let cfg = parse_args();
     let conn = Connection::connect_to_env().expect("failed to connect to Wayland display");
     let display = conn.display();
@@ -635,6 +657,9 @@ fn main() {
     let mut keyboard = KeyboardController::new(conn.clone(), vk).expect("failed to upload XKB keymap");
     let _ = conn.flush();
 
+    if let Some(parent) = cfg.shm_dir.parent() {
+        bmp::cleanup_stale_shm_dirs(parent, "comp-use-bridge-");
+    }
     let ring = ShmRing::new(cfg.shm_dir.clone()).expect("failed to create /dev/shm ring dir");
     let thumb_ring = ShmRing::with_prefix(cfg.shm_dir.clone(), "thumb", false)
         .expect("failed to create /dev/shm thumb ring");
@@ -653,9 +678,18 @@ fn main() {
 
     let _ = fs::remove_file(&cfg.socket);
     let listener = UnixListener::bind(&cfg.socket).expect("failed to bind bridge Unix socket");
-    for incoming in listener.incoming() {
-        let Ok(stream) = incoming else {
-            continue;
+    let _ = listener.set_nonblocking(true);
+    loop {
+        if TERM_REQUESTED.load(Ordering::Relaxed) {
+            break;
+        }
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(_) => continue,
         };
         let quit = serve_client(
             stream,

@@ -155,6 +155,7 @@ mod app {
                 thumb_h,
                 focus,
                 focus_radius,
+                capture_format: _,
             } => {
                 let res = (|| {
                     let meta_s = mono_ns();
@@ -202,7 +203,7 @@ mod app {
             }
             Request::Move { x, y } => {
                 let s = mono_ns();
-                match pointer.move_virtual(x, y) {
+                match pointer.move_virtual(x, y, abort_reason) {
                     Ok(()) => input_ok(bridge_in, s, json!({"action": "move"})),
                     Err(e) => Response::err(e),
                 }

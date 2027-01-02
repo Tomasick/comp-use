@@ -31,6 +31,8 @@ pub enum Request {
         focus: Option<[i32; 2]>,
         #[serde(default)]
         focus_radius: Option<u32>,
+        #[serde(default)]
+        capture_format: Option<String>,
     },
     Move {
         x: i32,

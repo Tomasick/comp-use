@@ -13,8 +13,8 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 use crate::bmp::{
-    draw_cursor_hotspot, encode_letterbox_bmp, encode_thumb_bmp, fast_frame_hash_region,
-    fast_roi_hash, resize_mode_name, LetterboxParams, PixelOrder, ShmRing,
+    draw_cursor_hotspot, encode_cshm_v2_into, encode_letterbox_bmp, encode_thumb_bmp,
+    fast_frame_hash_region, fast_roi_hash, resize_mode_name, LetterboxParams, PixelOrder, ShmRing,
 };
 use bridge_core::bmp::{fast_tile_hashes, tile_diff_ratio, TILE_COUNT};
 use crate::hyprland::HyprMonitor;
@@ -201,6 +201,13 @@ pub struct CaptureOutput {
     pub resize_mode: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CaptureFormat {
+    #[default]
+    Bmp,
+    Cshm,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CaptureMode {
     pub force: bool,
@@ -209,6 +216,7 @@ pub struct CaptureMode {
     pub thumb_dims: Option<(u32, u32)>,
     pub focus: Option<(i32, i32)>,
     pub focus_radius: u32,
+    pub capture_format: CaptureFormat,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -251,6 +259,7 @@ pub struct Capturer {
     last_tiles: HashMap<String, [u64; TILE_COUNT]>,
     last_grabs: HashMap<String, CachedGrab>,
     probe_roi_baselines: HashMap<String, ((i32, i32, u32), u64)>,
+    cshm_scratch: Vec<u8>,
 }
 
 impl Capturer {
@@ -263,6 +272,7 @@ impl Capturer {
             last_tiles: HashMap::new(),
             last_grabs: HashMap::new(),
             probe_roi_baselines: HashMap::new(),
+            cshm_scratch: Vec::new(),
         }
     }
 
@@ -388,25 +398,50 @@ impl Capturer {
                         cached.w, cached.h, canvas_w, canvas_h, active_w, active_h,
                     );
                     let resize_mode = resize_mode_name(cached.w, cached.h, box_cfg);
-                    let cursor_canvas = cursor_ctx
-                        .0
-                        .zip(cursor_ctx.1)
-                        .and_then(|(pos, mon)| cursor_to_canvas(pos, mon, box_cfg));
+                    let cursor_pair = cursor_ctx.0.zip(cursor_ctx.1);
+                    let cursor_canvas =
+                        cursor_pair.and_then(|(pos, mon)| cursor_to_canvas(pos, mon, box_cfg));
+                    let cursor_phys = cursor_pair
+                        .and_then(|(pos, mon)| focus_to_physical(pos, mon))
+                        .map(|(x, y)| (x.max(0) as u32, y.max(0) as u32));
                     let encode_start_ns = mono_ns();
-                    let mut bmp = encode_letterbox_bmp(
-                        shm_buf.bytes(),
-                        cached.w,
-                        cached.h,
-                        cached.stride,
-                        cached.order,
-                        cached.y_invert,
-                        box_cfg,
-                    );
-                    if let Some((cx, cy)) = cursor_canvas {
-                        draw_cursor_hotspot(&mut bmp, box_cfg, cx, cy);
-                    }
-                    let bmp_bytes = bmp.len();
-                    let path = self.ring.write(&bmp)?;
+                    let use_cshm = mode.capture_format == CaptureFormat::Cshm
+                        && box_cfg.pad_x == 0
+                        && box_cfg.pad_y == 0
+                        && box_cfg.canvas_w % 32 == 0
+                        && box_cfg.canvas_h % 32 == 0;
+                    let (path, bmp_bytes, actual_mode) = if use_cshm {
+                        encode_cshm_v2_into(
+                            &mut self.cshm_scratch,
+                            shm_buf.bytes(),
+                            cached.w,
+                            cached.h,
+                            cached.stride,
+                            cached.order,
+                            cached.y_invert,
+                            (box_cfg.canvas_w, box_cfg.canvas_h),
+                            0,
+                            cursor_phys,
+                        );
+                        let len = self.cshm_scratch.len();
+                        (self.ring.write_ext(&self.cshm_scratch, "cshm")?, len, "gpu_cshm")
+                    } else {
+                        let mut bmp = encode_letterbox_bmp(
+                            shm_buf.bytes(),
+                            cached.w,
+                            cached.h,
+                            cached.stride,
+                            cached.order,
+                            cached.y_invert,
+                            box_cfg,
+                        );
+                        if let Some((cx, cy)) = cursor_canvas {
+                            draw_cursor_hotspot(&mut bmp, box_cfg, cx, cy);
+                        }
+                        let len = bmp.len();
+                        (self.ring.write(&bmp)?, len, resize_mode)
+                    };
+                    let resize_mode = actual_mode;
                     let thumb_path = Self::write_thumb(
                         &mut self.thumb_ring,
                         shm_buf.bytes(),
@@ -556,12 +591,37 @@ impl Capturer {
         self.last_tiles.insert(monitor_name.to_string(), curr_tiles);
         self.probe_roi_baselines.remove(monitor_name);
         let encode_start_ns = mono_ns();
-        let mut bmp = encode_letterbox_bmp(bytes, w, h, stride, order, y_invert, box_cfg);
-        if let Some((cx, cy)) = cursor_canvas {
-            draw_cursor_hotspot(&mut bmp, box_cfg, cx, cy);
-        }
-        let bmp_bytes = bmp.len();
-        let path = self.ring.write(&bmp)?;
+        let cursor_phys = cursor_pair
+            .and_then(|(pos, mon)| focus_to_physical(pos, mon))
+            .map(|(x, y)| (x.max(0) as u32, y.max(0) as u32));
+        let use_cshm = mode.capture_format == CaptureFormat::Cshm
+            && box_cfg.pad_x == 0
+            && box_cfg.pad_y == 0
+            && box_cfg.canvas_w % 32 == 0
+            && box_cfg.canvas_h % 32 == 0;
+        let (path, bmp_bytes, resize_mode) = if use_cshm {
+            encode_cshm_v2_into(
+                &mut self.cshm_scratch,
+                bytes,
+                w,
+                h,
+                stride,
+                order,
+                y_invert,
+                (box_cfg.canvas_w, box_cfg.canvas_h),
+                0,
+                cursor_phys,
+            );
+            let len = self.cshm_scratch.len();
+            (self.ring.write_ext(&self.cshm_scratch, "cshm")?, len, "gpu_cshm")
+        } else {
+            let mut bmp = encode_letterbox_bmp(bytes, w, h, stride, order, y_invert, box_cfg);
+            if let Some((cx, cy)) = cursor_canvas {
+                draw_cursor_hotspot(&mut bmp, box_cfg, cx, cy);
+            }
+            let len = bmp.len();
+            (self.ring.write(&bmp)?, len, resize_mode)
+        };
         let thumb_path = Self::write_thumb(
             &mut self.thumb_ring,
             bytes,

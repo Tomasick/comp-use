@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub const BMP_HEADER_LEN: usize = 54;
-const RING_SLOTS: u64 = 96;
+const RING_SLOTS: u64 = 32;
 const LIN_LUT_MAX: usize = 8192;
 
 static SRGB_TO_LIN: OnceLock<[f32; 256]> = OnceLock::new();
@@ -408,7 +408,7 @@ pub fn draw_cursor_hotspot_small(out: &mut [u8], width: u32, height: u32, cx: u3
     set_bmp_pixel(out, width, height, row_stride, ix, iy, (255, 255, 255));
 }
 
-/// Monotonic 96-slot BMP ring buffer backing zero-copy local Basalt reads.
+/// Monotonic 32-slot BMP ring buffer backing zero-copy local Basalt reads.
 pub struct FrameRing {
     dir: PathBuf,
     prefix: &'static str,

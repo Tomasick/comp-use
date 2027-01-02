@@ -25,6 +25,7 @@ mod imp {
     use super::{ClickMode, should_use_pen_tap, to_virtual_desk_coord};
     use crate::monitors::{cursor_pos, virtual_desktop_rect};
     use bridge_core::failsafe_logic::ABORT_NONE;
+    use bridge_core::pointer_logic::{is_pointer_locked, split_relative_motion};
     use std::mem;
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::thread;
@@ -71,7 +72,7 @@ mod imp {
             self.last_agent_pos.or_else(cursor_pos)
         }
 
-        pub fn move_virtual(&mut self, x: i32, y: i32) -> Result<(), String> {
+        fn move_absolute(&mut self, x: i32, y: i32) -> Result<(), String> {
             let (vx, vy, vw, vh) = virtual_desktop_rect();
             let dx = to_virtual_desk_coord(x, vx, vw);
             let dy = to_virtual_desk_coord(y, vy, vh);
@@ -82,6 +83,40 @@ mod imp {
                 ..Default::default()
             });
             self.last_agent_pos = Some((x, y));
+            Ok(())
+        }
+
+        fn send_relative_motion(&self, dx: i32, dy: i32, abort: &AtomicU8) {
+            let steps = split_relative_motion(dx, dy);
+            for (idx, &(sdx, sdy)) in steps.iter().enumerate() {
+                if abort.load(Ordering::SeqCst) != ABORT_NONE {
+                    break;
+                }
+                if sdx == 0 && sdy == 0 {
+                    continue;
+                }
+                send_mouse(MOUSEINPUT {
+                    dx: sdx,
+                    dy: sdy,
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    ..Default::default()
+                });
+                if idx + 1 < steps.len() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        pub fn move_virtual(&mut self, x: i32, y: i32, abort: &AtomicU8) -> Result<(), String> {
+            let before = cursor_pos();
+            self.move_absolute(x, y)?;
+            thread::sleep(Duration::from_millis(2));
+            if let (Some(b), Some(a)) = (before, cursor_pos()) {
+                if is_pointer_locked(b, a, (x, y)) {
+                    self.last_agent_pos = Some(a);
+                    self.send_relative_motion(x - b.0, y - b.1, abort);
+                }
+            }
             Ok(())
         }
 
@@ -96,7 +131,7 @@ mod imp {
                 return Ok(());
             }
             if let Some((x, y)) = pos {
-                self.move_virtual(x, y)?;
+                self.move_absolute(x, y)?;
                 thread::sleep(Duration::from_millis(4));
             }
             send_mouse(MOUSEINPUT { dwFlags: button_flags(button, down), ..Default::default() });
@@ -125,7 +160,7 @@ mod imp {
             // route eligible taps to `InjectSyntheticPointerInput`; fallback cleanly to `SendInput`.
             let _ = should_use_pen_tap(self.click_mode, button, count, held_empty);
             if let Some((x, y)) = pos {
-                self.move_virtual(x, y)?;
+                self.move_absolute(x, y)?;
                 thread::sleep(Duration::from_millis(6));
             }
             let clicks = count.max(1);
@@ -153,15 +188,28 @@ mod imp {
         ) -> Result<(), String> {
             self.button(Some((x1, y1)), 1, true, abort)?;
             let steps = 12i32;
-            for step in 1..=steps {
-                if abort.load(Ordering::SeqCst) != ABORT_NONE {
-                    break;
+            let origin = cursor_pos();
+            let t1 = 1.0 / steps as f64;
+            let cx1 = (x1 as f64 + (x2 - x1) as f64 * t1).round() as i32;
+            let cy1 = (y1 as f64 + (y2 - y1) as f64 * t1).round() as i32;
+            self.move_absolute(cx1, cy1)?;
+            thread::sleep(Duration::from_millis(2));
+            let after_step1 = cursor_pos();
+            if origin.zip(after_step1).is_some_and(|(b, a)| is_pointer_locked(b, a, (cx1, cy1))) {
+                self.last_agent_pos = after_step1;
+                self.send_relative_motion(x2 - x1, y2 - y1, abort);
+            } else {
+                thread::sleep(Duration::from_millis(6));
+                for step in 2..=steps {
+                    if abort.load(Ordering::SeqCst) != ABORT_NONE {
+                        break;
+                    }
+                    let t = step as f64 / steps as f64;
+                    let cx = (x1 as f64 + (x2 - x1) as f64 * t).round() as i32;
+                    let cy = (y1 as f64 + (y2 - y1) as f64 * t).round() as i32;
+                    self.move_absolute(cx, cy)?;
+                    thread::sleep(Duration::from_millis(8));
                 }
-                let t = step as f64 / steps as f64;
-                let cx = (x1 as f64 + (x2 - x1) as f64 * t).round() as i32;
-                let cy = (y1 as f64 + (y2 - y1) as f64 * t).round() as i32;
-                self.move_virtual(cx, cy)?;
-                thread::sleep(Duration::from_millis(8));
             }
             self.button(None, 1, false, abort)?;
             Ok(())
@@ -177,7 +225,7 @@ mod imp {
                 return Ok(());
             }
             if let Some((x, y)) = pos {
-                self.move_virtual(x, y)?;
+                self.move_absolute(x, y)?;
                 thread::sleep(Duration::from_millis(4));
             }
             let mouse_data = (delta.clamp(-10, 10) * WHEEL_DELTA) as u32;

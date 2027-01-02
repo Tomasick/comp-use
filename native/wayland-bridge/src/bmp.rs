@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub(crate) const BMP_HEADER_LEN: usize = 54;
-const RING_SLOTS: u64 = 96;
+pub(crate) const CSHM_V2_HEADER_LEN: usize = 40;
+pub(crate) const CSHM_V2_MAGIC: u32 = 0x3248_5343; // "CSH2"
+const RING_SLOTS: u64 = 32;
 const LIN_LUT_MAX: usize = 8192;
 
 static SRGB_TO_LIN: OnceLock<[f32; 256]> = OnceLock::new();
@@ -696,10 +698,14 @@ impl ShmRing {
     }
 
     pub fn write(&mut self, data: &[u8]) -> Result<PathBuf, String> {
+        self.write_ext(data, "bmp")
+    }
+
+    pub fn write_ext(&mut self, data: &[u8], ext: &str) -> Result<PathBuf, String> {
         let seq = self.seq;
         self.seq = self.seq.wrapping_add(1);
-        let path = self.dir.join(format!("{}_{seq:06}.bmp", self.prefix));
-        let tmp = self.dir.join(format!(".tmp_{}_{seq:06}.bmp", self.prefix));
+        let path = self.dir.join(format!("{}_{seq:06}.{ext}", self.prefix));
+        let tmp = self.dir.join(format!(".tmp_{}_{seq:06}.{ext}", self.prefix));
         let mut file =
             File::create(&tmp).map_err(|e| format!("failed to create {}: {e}", tmp.display()))?;
         file.write_all(data)
@@ -708,11 +714,144 @@ impl ShmRing {
         fs::rename(&tmp, &path)
             .map_err(|e| format!("failed to rename {} -> {}: {e}", tmp.display(), path.display()))?;
         if seq >= RING_SLOTS {
-            let old = self.dir.join(format!("{}_{:06}.bmp", self.prefix, seq - RING_SLOTS));
-            let _ = fs::remove_file(old);
+            let old = seq - RING_SLOTS;
+            for old_ext in ["bmp", "cshm"] {
+                let _ = fs::remove_file(
+                    self.dir.join(format!("{}_{old:06}.{old_ext}", self.prefix)),
+                );
+            }
         }
         Ok(path)
     }
+}
+
+/// Draw a scaled bright red crosshair (`+`) directly onto a packed 4-bpp raw pixel buffer.
+fn draw_cursor_raw(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    order: PixelOrder,
+    y_invert: bool,
+    cursor_phys: (u32, u32),
+    scale: f32,
+) {
+    let row_bytes = w as usize * 4;
+    let s = scale.max(1.0);
+    let arm_out = (10.0 * s).round() as i32;
+    let thk_out = (2.0 * s).round().max(1.0) as i32;
+    let arm_in = (9.0 * s).round() as i32;
+    let thk_in = s.round().max(1.0) as i32;
+    let red = match order {
+        PixelOrder::Bgrx => [0u8, 40, 255, 255],
+        PixelOrder::Rgbx => [255u8, 40, 0, 255],
+    };
+    let white = [255u8, 255, 255, 255];
+    let (ix, iy) = (cursor_phys.0 as i32, cursor_phys.1 as i32);
+    let (iw, ih) = (w as i32, h as i32);
+    let paint = |data: &mut [u8], px: i32, py: i32, px_val: [u8; 4]| {
+        if px >= 0 && px < iw && py >= 0 && py < ih {
+            let ry = if y_invert { ih - 1 - py } else { py } as usize;
+            let off = ry * row_bytes + px as usize * 4;
+            data[off..off + 4].copy_from_slice(&px_val);
+        }
+    };
+    for d in -arm_out..=arm_out {
+        for off in -thk_out..=thk_out {
+            paint(buf, ix + d, iy + off, white);
+            paint(buf, ix + off, iy + d, white);
+        }
+    }
+    for d in -arm_in..=arm_in {
+        for off in -thk_in..=thk_in {
+            paint(buf, ix + d, iy + off, red);
+            paint(buf, ix + off, iy + d, red);
+        }
+    }
+    for dy in -thk_in.max(1) / 2..=thk_in.max(1) / 2 {
+        for dx in -thk_in.max(1) / 2..=thk_in.max(1) / 2 {
+            paint(buf, ix + dx, iy + dy, white);
+        }
+    }
+}
+
+/// Encode raw 4-bpp captured pixels with a 40-byte `CSH2` header into a reusable buffer.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_cshm_v2_into(
+    out: &mut Vec<u8>,
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    stride: u32,
+    order: PixelOrder,
+    y_invert: bool,
+    dst: (u32, u32),
+    frame_id: u64,
+    cursor_phys: Option<(u32, u32)>,
+) {
+    let row_bytes = src_w as usize * 4;
+    let payload_bytes = row_bytes * src_h as usize;
+    let total = CSHM_V2_HEADER_LEN + payload_bytes;
+    out.clear();
+    out.reserve(total);
+    let fmt: u32 = match order {
+        PixelOrder::Bgrx => 2, // PixelFormat::BGRA32
+        PixelOrder::Rgbx => 3, // PixelFormat::RGBA32
+    };
+    let flags: u32 = u32::from(y_invert);
+    let mut hdr = [0u8; CSHM_V2_HEADER_LEN];
+    hdr[0..4].copy_from_slice(&CSHM_V2_MAGIC.to_le_bytes());
+    hdr[4..8].copy_from_slice(&src_w.to_le_bytes());
+    hdr[8..12].copy_from_slice(&src_h.to_le_bytes());
+    hdr[12..16].copy_from_slice(&(row_bytes as u32).to_le_bytes());
+    hdr[16..20].copy_from_slice(&fmt.to_le_bytes());
+    hdr[20..24].copy_from_slice(&flags.to_le_bytes());
+    hdr[24..32].copy_from_slice(&frame_id.to_le_bytes());
+    hdr[32..36].copy_from_slice(&dst.0.to_le_bytes());
+    hdr[36..40].copy_from_slice(&dst.1.to_le_bytes());
+    out.extend_from_slice(&hdr);
+    let src_stride = stride as usize;
+    if src_stride == row_bytes && src.len() >= payload_bytes {
+        out.extend_from_slice(&src[..payload_bytes]);
+    } else {
+        for y in 0..src_h as usize {
+            let s0 = y * src_stride;
+            out.extend_from_slice(&src[s0..s0 + row_bytes]);
+        }
+    }
+    if let Some(cp) = cursor_phys {
+        let scale = src_w as f32 / dst.0.max(1) as f32;
+        draw_cursor_raw(&mut out[CSHM_V2_HEADER_LEN..], src_w, src_h, order, y_invert, cp, scale);
+    }
+}
+
+/// Encode raw 4-bpp captured pixels with a 40-byte `CSH2` header for zero-CPU-resize GPU upload.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub fn encode_cshm_v2(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    stride: u32,
+    order: PixelOrder,
+    y_invert: bool,
+    dst: (u32, u32),
+    frame_id: u64,
+    cursor_phys: Option<(u32, u32)>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_cshm_v2_into(
+        &mut out,
+        src,
+        src_w,
+        src_h,
+        stride,
+        order,
+        y_invert,
+        dst,
+        frame_id,
+        cursor_phys,
+    );
+    out
 }
 
 impl Drop for ShmRing {
@@ -721,6 +860,44 @@ impl Drop for ShmRing {
             let _ = fs::remove_dir_all(&self.dir);
         }
     }
+}
+
+fn cleanup_stale_shm_dirs_with<F: Fn(u32) -> bool>(
+    root: &std::path::Path,
+    prefix: &str,
+    self_pid: u32,
+    is_alive: F,
+) -> usize {
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(pid_str) = name_str.strip_prefix(prefix) else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid || is_alive(pid) {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(entry.path());
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub fn cleanup_stale_shm_dirs(root: &std::path::Path, prefix: &str) -> usize {
+    cleanup_stale_shm_dirs_with(root, prefix, std::process::id(), |pid| {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    })
 }
 
 #[cfg(test)]
@@ -973,27 +1150,48 @@ mod tests {
     }
 
     #[test]
-    fn shm_ring_uses_monotonic_names_and_keeps_at_most_96_files() {
+    fn shm_ring_uses_monotonic_names_and_keeps_at_most_32_files() {
         let dir = std::env::temp_dir()
             .join(format!("comp-use-shm-ring-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut ring = ShmRing::new(dir.clone()).expect("create temp ring dir");
         let mut seen = std::collections::HashSet::new();
         let mut first = PathBuf::new();
-        for i in 0..120 {
+        for i in 0..50 {
             let path = ring.write(&[i as u8]).expect("write ring slot");
             if i == 0 {
                 first = path.clone();
             }
             assert!(seen.insert(path), "duplicate path at index {i}");
         }
-        assert_eq!(seen.len(), 120);
+        assert_eq!(seen.len(), 50);
         assert_eq!(first.file_name().and_then(|n| n.to_str()), Some("frame_000000.bmp"));
         assert!(!first.exists(), "evicted oldest frame must be deleted");
         let remaining = fs::read_dir(&dir).unwrap().count();
-        assert_eq!(remaining, 96);
+        assert_eq!(remaining, 32);
         drop(ring);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn cleanup_stale_shm_dirs_removes_only_dead_pid_dirs() {
+        let root = std::env::temp_dir()
+            .join(format!("comp-use-stale-shm-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dead = root.join("comp-use-bridge-100");
+        let alive = root.join("comp-use-bridge-200");
+        let self_dir = root.join("comp-use-bridge-300");
+        let other = root.join("unrelated-dir");
+        for d in [&dead, &alive, &self_dir, &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let removed = cleanup_stale_shm_dirs_with(&root, "comp-use-bridge-", 300, |pid| pid == 200);
+        assert_eq!(removed, 1);
+        assert!(!dead.exists());
+        assert!(alive.exists());
+        assert!(self_dir.exists());
+        assert!(other.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1090,5 +1288,34 @@ mod tests {
         assert_eq!((fb.content_w, fb.content_h, fb.pad_x, fb.pad_y), (1344, 768, 0, 0));
         let uw = LetterboxParams::compute(3440, 1440, 1344, 768, 1344, 768);
         assert!(uw.pad_y > 0);
+    }
+
+    #[test]
+    fn encode_cshm_v2_header_and_crosshair() {
+        let src = vec![20u8; 8 * 8 * 4];
+        let out = encode_cshm_v2(
+            &src,
+            8,
+            8,
+            32,
+            PixelOrder::Bgrx,
+            false,
+            (4, 4),
+            77,
+            Some((4, 4)),
+        );
+        assert_eq!(out.len(), CSHM_V2_HEADER_LEN + 8 * 8 * 4);
+        assert_eq!(&out[0..4], b"CSH2");
+        assert_eq!(u32::from_le_bytes(out[4..8].try_into().unwrap()), 8);
+        assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()), 8);
+        assert_eq!(u32::from_le_bytes(out[12..16].try_into().unwrap()), 32);
+        assert_eq!(u32::from_le_bytes(out[16..20].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(out[20..24].try_into().unwrap()), 0);
+        assert_eq!(u64::from_le_bytes(out[24..32].try_into().unwrap()), 77);
+        assert_eq!(u32::from_le_bytes(out[32..36].try_into().unwrap()), 4);
+        assert_eq!(u32::from_le_bytes(out[36..40].try_into().unwrap()), 4);
+        // Center pixel of crosshair is white [255, 255, 255, 255]
+        let off = CSHM_V2_HEADER_LEN + (4 * 8 + 4) * 4;
+        assert_eq!(&out[off..off + 4], &[255, 255, 255, 255]);
     }
 }

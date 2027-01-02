@@ -124,19 +124,37 @@ class TraceAndPngTest(unittest.TestCase):
 
     def test_turn_trace_summary_and_live_line(self) -> None:
         tr = self._sample_trace()
+        tr.add_span("preencode_wait", 10_000_000, 12_000_000)
         summary = summarize_turn(tr)
         self.assertEqual(summary["ttfa_ms"], 215.0)
+        self.assertEqual(summary["preenc_ms"], 12.0)
         self.assertEqual(summary["srv_vis_prep_ms"], 20.0)
         self.assertEqual(summary["post_200_ms"], 20.5)
         self.assertEqual(summary["pre_vis_srv_ms"], 40.5)
         self.assertEqual(summary["think_ms"], 50.0)
         self.assertEqual(summary["ril_ms"], 30.0)
-        self.assertAlmostEqual(summary["unaccounted_ms"], 0.8, places=1)
+        self.assertAlmostEqual(summary["unaccounted_ms"], -11.2, places=1)
         line = format_live_trace(tr, summary)
         self.assertIn("[T001] TTFA=215.0ms", line)
+        self.assertIn("pre=12.0", line)
         self.assertIn("hit=1000/1950", line)
         self.assertIn("exp=91.5%", line)
         self.assertIn("draft=6/10", line)
+        self.assertNotIn("CAP!", line)
+        tr.meta["thinking_wrapped"] = True
+        self.assertIn("8t,CAP!", format_live_trace(tr, summary))
+
+    def test_csh2_to_png_roundtrip(self) -> None:
+        import struct
+
+        from core.png import PNG_SIG, frame_bytes_to_png
+
+        hdr = struct.pack("<IIIIIIQII", 0x32485343, 4, 4, 16, 2, 0, 1, 2, 2)
+        px = bytes([10, 20, 240, 255] * 16)
+        png = frame_bytes_to_png(hdr + px)
+        self.assertTrue(png.startswith(PNG_SIG))
+        w, h = struct.unpack_from(">II", png, 16)
+        self.assertEqual((w, h), (2, 2))
 
     def test_gc_tracker_and_perfetto_export(self) -> None:
         tr = self._sample_trace()
