@@ -35,7 +35,11 @@ backend = "auto"
 # machine = "a Linux desktop running Hyprland (Wayland) with a horizontal scrolling window layout"
 machine = ""
 
-# Optional custom window-manager keybinds injected into the system prompt.
+# OS-aware keybinds TOML file (`[common]` + `[<active_os>]`, merged with `keybinds.local.toml`).
+# Set to "" to disable loading from file.
+keybinds_file = "keybinds.toml"
+
+# Optional extra inline window-manager keybinds appended on top of `keybinds_file`.
 # Example:
 # keybinds = "key!super,space app launcher; key!super,w browser; key!super,return terminal; key!super,q close window; key!super,d maximize; key!super,f fullscreen"
 keybinds = ""
@@ -56,7 +60,7 @@ model = "qwen4"
 # Automatically launch `<dir>/run_basalt.sh serve --config <config>` (or `bin/basalt.exe` on Windows) if `url` is not responding.
 auto_start = true
 
-# Eagerly pre-encode settled frames via `POST /v1/vision/encode` when supported by the Basalt fork.
+# Eagerly pre-encode settled frames via patched Basalt `POST /v1/vision/encode` (required).
 preencode = true
 
 # Optional extra PATH entries prepended when auto-starting Basalt (e.g. CUDA 13 DLL folders on Windows).
@@ -68,11 +72,17 @@ extra_path = []
 effort = "low"
 
 # Maximum reasoning token budget per turn when effort != "off" (0 disables the cap).
-reasoning_budget = 128
+reasoning_budget = 256
 
 # Zero-KV-cache-bust sniper retry: force </think> via logit_bias on the next turn after a click
 # produces no UI effect, then automatically return to thinking mode.
-dynamic_thinking = true
+dynamic_thinking = false
+
+# Thinking suppression policy when dynamic_thinking is enabled:
+#   "sniper"          — suppress <think> only after a missed pointer click (default)
+#   "first_turn_only" — think on new commands, errors, or 2 consecutive no-effect turns
+#   "fast"            — suppress <think> on routine turns except errors / 2 consecutive no-effect turns
+thinking_mode = "sniper"
 
 # Enforce UTF-8 GBNF grammar for RIL action output (recommended for reliability).
 use_grammar = true
@@ -96,6 +106,9 @@ timeout_s = 300.0
 # Maximum model turns per task.
 max_turns = 100
 
+# Maximum chained RIL actions (`>`) per turn (1..6; 1 = strict single-event mode).
+max_chain_steps = 4
+
 # Double-Esc fail-safe detection window in milliseconds.
 double_esc_ms = 450
 
@@ -105,7 +118,7 @@ mouse_override = true
 # Background 3-level memory management (Level 2 tail warmup + Level 3 dynamic rebake).
 idle_compaction = true
 idle_debounce_s = 4.0
-task_tail_warmup_s = 12.0
+task_tail_warmup_s = 3.0
 rebake_idle_s = 60.0
 
 # Screenshot capture canvas sent to Basalt (multiples of 32 for 0% ViT resampling; 1536x864 = 1296 ViT tokens, exact 16:9).
@@ -130,6 +143,10 @@ cursor_park = "direct"
 
 # Windows single left-click injection mode: "mouse" (SendInput) | "pen" (InjectSyntheticPointerInput hook).
 windows_click_mode = "mouse"
+
+# Frame transfer format between native capture bridge and patched Basalt (raw CSH2 frames for
+# zero-CPU-resize GPU downscaling; requires patched Basalt — see `basalt/PATCHES.md`).
+capture_format = "cshm"
 
 [hud]
 # Start the local WebSocket server (`ws://127.0.0.1:<port>/ws`) for the overlay HUD.
@@ -207,6 +224,8 @@ model_dir = "stt/models/semantic-router"
 threads = 2
 split_threshold = 0.65
 route_min_conf = 0.55
+correct_min_conf = 0.72
+new_goal_min_conf = 0.68
 min_open_words = 2
 goal_idle_reset_s = 300.0
 

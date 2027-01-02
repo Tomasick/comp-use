@@ -10,8 +10,13 @@ from pathlib import Path
 from adapters.stt import all_stt_plugins, available_stt_backends
 from adapters.stt_text import VALID_STREAM_SPLITS
 from adapters.tts.config import VALID_TTS_BACKENDS, TtsConfig, validate_tts_config
-from app.config import AppConfig, load_app_config
+from app.config import AppConfig, describe_config_source, load_app_config
 from core.types import HarnessConfig
+
+
+def _opt_path(value: str) -> Path | None:
+    stripped = value.strip()
+    return Path(stripped) if stripped else None
 
 
 def _add_desktop_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
@@ -19,6 +24,7 @@ def _add_desktop_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     parser.add_argument("--language", default=cfg.language, choices=["en", "ru"])
     parser.add_argument("--backend", default=cfg.backend, choices=["auto", "hyprland", "windows"])
     parser.add_argument("--machine", default=cfg.desktop_machine)
+    parser.add_argument("--keybinds-file", type=_opt_path, default=cfg.desktop_keybinds_file)
     parser.add_argument("--keybinds", default=cfg.desktop_keybinds)
     parser.add_argument("--monitor", default=cfg.monitor, help="Desktop monitor (default: focus)")
 
@@ -54,6 +60,7 @@ def _add_session_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
         "--cursor-park", default=cfg.cursor_park, choices=["direct", "task", "action"]
     )
     parser.add_argument("--windows-click", default=cfg.windows_click_mode, choices=["mouse", "pen"])
+    parser.add_argument("--capture-format", default=cfg.capture_format, choices=["cshm"])
     parser.set_defaults(
         thumb_w=cfg.thumb_w,
         thumb_h=cfg.thumb_h,
@@ -61,13 +68,15 @@ def _add_session_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
         voice_prime_grace_diff=cfg.voice_prime_grace_diff,
         voice_prime_stale_diff=cfg.voice_prime_stale_diff,
         min_frame_diff_pct=cfg.min_frame_diff_pct,
+        preencode=cfg.basalt_preencode,
     )
     parser.add_argument("--timeout", type=float, default=cfg.timeout_s)
     parser.add_argument("--max-turns", type=int, default=cfg.max_turns)
+    parser.add_argument("--max-chain-steps", type=int, default=cfg.max_chain_steps)
+    parser.add_argument("--single-event", action="store_true", default=False)
 
 
-def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
-    _add_desktop_args(parser, cfg)
+def _add_model_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     parser.add_argument("--basalt-url", default=cfg.basalt_url)
     parser.add_argument("--model", default=cfg.basalt_model)
     parser.add_argument("--effort", default=cfg.effort, choices=["off", "low", "high"])
@@ -86,9 +95,19 @@ def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
     )
     parser.add_argument("--no-dynamic-thinking", dest="dynamic_thinking", action="store_false")
     parser.add_argument(
+        "--thinking-mode",
+        default=cfg.thinking_mode,
+        choices=["sniper", "first_turn_only", "fast"],
+    )
+    parser.add_argument(
         "--no-grammar", dest="no_grammar", action="store_true", default=not cfg.use_grammar
     )
     parser.add_argument("--grammar", dest="no_grammar", action="store_false")
+
+
+def _add_common_args(parser: argparse.ArgumentParser, cfg: AppConfig) -> None:
+    _add_desktop_args(parser, cfg)
+    _add_model_args(parser, cfg)
     _add_session_args(parser, cfg)
     parser.add_argument("--no-log", dest="no_log", action="store_true", default=not cfg.save_logs)
     parser.add_argument("--log", dest="no_log", action="store_false")
@@ -182,7 +201,9 @@ def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Load `config.toml` defaults first, then apply CLI overrides."""
     cfg_path = _extract_config_path(argv)
     cfg = load_app_config(cfg_path)
-    return build_parser(cfg).parse_args(argv)
+    args = build_parser(cfg).parse_args(argv)
+    args.config_source = describe_config_source(cfg_path)
+    return args
 
 
 def resolve_tts_config(args: argparse.Namespace) -> TtsConfig:
@@ -219,6 +240,7 @@ def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
         penalty_last_n=args.penalty_last_n,
         reasoning_budget_tokens=args.reasoning_budget,
         dynamic_thinking=args.dynamic_thinking,
+        thinking_mode=args.thinking_mode,
         language=args.language,
         double_esc_ms=args.double_esc_ms,
         mouse_override=args.mouse_override,
@@ -237,4 +259,7 @@ def build_harness_config(args: argparse.Namespace) -> HarnessConfig:
         windows_click_mode=args.windows_click,
         tts_spoken_style=bool(tts_cfg.enabled and tts_cfg.prompt_hint),
         preencode=bool(getattr(args, "preencode", True)),
+        capture_format=args.capture_format,
+        single_event=bool(args.single_event),
+        max_chain_steps=1 if args.single_event else int(args.max_chain_steps),
     )

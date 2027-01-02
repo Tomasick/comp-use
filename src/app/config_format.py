@@ -38,15 +38,17 @@ def format_human_config(cfg: Any, source: Path | str | None) -> str:
         f"monitor={cfg.monitor or '<focused>'} "
         f"runs_dir={cfg.runs_dir} save_logs={cfg.save_logs} show_trace={cfg.show_trace}",
         f"  [desktop] machine={cfg.desktop_machine or '<default>'} "
+        f"keybinds_file={cfg.desktop_keybinds_file or '<none>'} "
         f"keybinds={cfg.desktop_keybinds or '<none>'}",
         f"  [basalt]  dir={cfg.basalt_dir} config={cfg.basalt_config} "
         f"url={cfg.basalt_url} model={cfg.basalt_model} auto_start={cfg.basalt_auto_start}",
         f"  [model]   effort={cfg.effort} budget={cfg.reasoning_budget} "
-        f"dyn_think={cfg.dynamic_thinking} "
+        f"dyn_think={cfg.dynamic_thinking} think_mode={cfg.thinking_mode} "
         f"grammar={cfg.use_grammar} temp={cfg.temperature} think_temp={cfg.thinking_temperature} "
         f"freq_p={cfg.frequency_penalty} pres_p={cfg.presence_penalty} "
         f"rep_p={cfg.repetition_penalty} last_n={cfg.penalty_last_n}",
         f"  [session] timeout_s={cfg.timeout_s} max_turns={cfg.max_turns} "
+        f"max_chain_steps={cfg.max_chain_steps} "
         f"double_esc_ms={cfg.double_esc_ms} mouse_override={cfg.mouse_override} "
         f"idle_compaction={cfg.idle_compaction} "
         f"idle_debounce_s={cfg.idle_debounce_s} "
@@ -60,7 +62,7 @@ def format_human_config(cfg: Any, source: Path | str | None) -> str:
         f"prime_stale_diff={cfg.voice_prime_stale_diff} "
         f"min_frame_diff_pct={cfg.min_frame_diff_pct} "
         f"cursor_park={cfg.cursor_park} "
-        f"windows_click_mode={cfg.windows_click_mode}",
+        f"windows_click_mode={cfg.windows_click_mode} capture_format={cfg.capture_format}",
         f"  [hud]     enabled={cfg.hud_enabled} auto_launch={cfg.hud_auto_launch} "
         f"port={cfg.hud_port} show_reasoning={cfg.hud_show_reasoning}",
         f"  [stt]     backend={cfg.stt_backend} stream_split={cfg.stt_stream_split} "

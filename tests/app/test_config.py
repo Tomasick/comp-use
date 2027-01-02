@@ -31,6 +31,7 @@ show_trace = false
 
 [desktop]
 machine = "a custom Hyprland desktop"
+keybinds_file = "binds/custom.toml"
 keybinds = "key!super,space launcher"
 
 [basalt]
@@ -165,6 +166,7 @@ class AppConfigTest(unittest.TestCase):
             self.assertEqual((cfg.mode, cfg.monitor, cfg.effort), ("chat", "DP-1", "off"))
             self.assertEqual(cfg.language, "ru")
             self.assertEqual(cfg.desktop_machine, "a custom Hyprland desktop")
+            self.assertEqual(cfg.desktop_keybinds_file, root / "binds/custom.toml")
             self.assertEqual(cfg.desktop_keybinds, "key!super,space launcher")
             self.assertEqual(cfg.stt_stop_words, ("halt", "стоп"))
             self.assertEqual(cfg.stt_correction_words, ("wait", "нет"))
@@ -188,7 +190,12 @@ class AppConfigTest(unittest.TestCase):
             self.assertIn("hud_port=9100", shell_out)
             self.assertIn("comp-use config", format_human_config(cfg, cfg_file))
             self.assertIn("[desktop]", format_human_config(cfg, cfg_file))
+            self.assertIn("keybinds_file=", format_human_config(cfg, cfg_file))
             self.assertIn("language=ru", format_human_config(cfg, cfg_file))
+
+            empty_kf = root / "no_kf.toml"
+            empty_kf.write_text('[desktop]\nkeybinds_file = ""\n', encoding="utf-8")
+            self.assertIsNone(load_app_config(empty_kf).desktop_keybinds_file)
 
     def test_cli_flags_override_toml_both_ways(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -301,17 +308,41 @@ class AppConfigTest(unittest.TestCase):
 
     def test_dynamic_thinking_config_and_cli_override(self) -> None:
         cfg = load_app_config(DEFAULT_CONFIG_PATH)
-        self.assertTrue(cfg.dynamic_thinking)
+        self.assertFalse(cfg.dynamic_thinking)
         self.assertEqual(cfg.effort, "low")
-        self.assertEqual(cfg.reasoning_budget, 128)
+        self.assertEqual(cfg.reasoning_budget, 256)
+        self.assertEqual(cfg.capture_format, "cshm")
         self.assertAlmostEqual(cfg.temperature, 0.1)
         self.assertAlmostEqual(cfg.thinking_temperature, 0.6)
         self.assertAlmostEqual(cfg.frequency_penalty, 0.0)
         self.assertAlmostEqual(cfg.repetition_penalty, 1.0)
-        self.assertIn("dyn_think=True", format_human_config(cfg, DEFAULT_CONFIG_PATH))
-        args = parse_cli_args(["chat", "--no-dynamic-thinking"])
+        self.assertIn("dyn_think=False", format_human_config(cfg, DEFAULT_CONFIG_PATH))
+        on = build_harness_config(parse_cli_args(["chat", "--dynamic-thinking"]))
+        off = build_harness_config(parse_cli_args(["chat", "--no-dynamic-thinking"]))
+        self.assertTrue(on.dynamic_thinking)
+        self.assertFalse(off.dynamic_thinking)
+
+    def test_thinking_mode_and_capture_format(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ok = Path(tmp) / "ok.toml"
+            ok.write_text(
+                '[model]\nthinking_mode = "first_turn_only"\n[session]\ncapture_format = "cshm"\n',
+                encoding="utf-8",
+            )
+            cfg = load_app_config(ok)
+            self.assertEqual((cfg.thinking_mode, cfg.capture_format), ("first_turn_only", "cshm"))
+            bad = Path(tmp) / "bad.toml"
+            bad.write_text('[model]\nthinking_mode = "bogus"\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_app_config(bad)
+            for rejected in ("bmp", "png"):
+                bad_fmt = Path(tmp) / f"bad_fmt_{rejected}.toml"
+                bad_fmt.write_text(f'[session]\ncapture_format = "{rejected}"\n', encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    load_app_config(bad_fmt)
+        args = parse_cli_args(["chat", "--thinking-mode", "fast", "--capture-format", "cshm"])
         hcfg = build_harness_config(args)
-        self.assertFalse(hcfg.dynamic_thinking)
+        self.assertEqual((hcfg.thinking_mode, hcfg.capture_format), ("fast", "cshm"))
 
 
 if __name__ == "__main__":

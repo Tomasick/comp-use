@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import shutil
 from dataclasses import replace
+from pathlib import Path
 
 from adapters.basalt import BasaltClient
 from adapters.basalt_log import BasaltEngineLogTailer
@@ -23,16 +24,56 @@ from app.cli_voice import (
 )
 from app.dataset import DatasetRecorder
 from app.hud_bridge import HudBridge, run_voice_dry_run_with_hud, start_hud_bridge
+from app.keybinds import resolve_desktop_keybinds
 from app.runlog import AsyncLogSaver
 from app.tts_bridge import TtsBridge, start_tts_bridge
 from app.voice import run_voice_dry_run
 from core.hud_protocol import HudTtsStateEvent
 from core.prompt import build_machine_description
+from core.types import DesktopProfile, HarnessConfig
 from engine.history_models import HistoryBudget
 from engine.ports import SessionHooks, SessionResult
 from engine.session import AgentSession
 
-__all__ = ["build_parser", "format_result_summary", "main"]
+__all__ = [
+    "build_parser",
+    "format_result_summary",
+    "format_startup_config_line",
+    "main",
+    "warn_config_mismatches",
+]
+
+
+def _short_config_source(config_source: str | None) -> str:
+    if not config_source:
+        return "defaults"
+    parts = [Path(p.strip()).name for p in config_source.split("+") if p.strip()]
+    return " + ".join(parts) if parts else "defaults"
+
+
+def format_startup_config_line(cfg: HarnessConfig, config_source: str | None = None) -> str:
+    """Format a compact one-line summary of the active effective harness settings."""
+    budget = "unlimited" if cfg.reasoning_budget_tokens <= 0 else str(cfg.reasoning_budget_tokens)
+    think_t = "none" if cfg.thinking_temperature is None else f"{cfg.thinking_temperature}"
+    return (
+        f"[config] source={_short_config_source(config_source)} "
+        f"effort={cfg.effort} budget={budget} temp={cfg.temperature} think_temp={think_t} "
+        f"think_mode={cfg.thinking_mode} dyn_think={cfg.dynamic_thinking} "
+        f"grammar={cfg.use_grammar} chains={cfg.effective_max_chain_steps} "
+        f"canvas={cfg.canvas_w}x{cfg.canvas_h} fmt={cfg.capture_format}"
+    )
+
+
+def warn_config_mismatches(cfg: HarnessConfig) -> str | None:
+    """Return a concise warning when effective model settings are likely to cause truncation."""
+    notes: list[str] = []
+    if cfg.effort == "high" and 0 < cfg.reasoning_budget_tokens < 256:
+        notes.append(
+            f"effort=high with reasoning_budget={cfg.reasoning_budget_tokens} will truncate <think>"
+        )
+    if cfg.effort != "off" and cfg.thinking_temperature == 0.0:
+        notes.append("thinking_temperature=0.0 is greedy and may loop after wrap-up")
+    return f"[config warn] {'; '.join(notes)}" if notes else None
 
 
 def format_result_summary(result: SessionResult) -> str:
@@ -123,6 +164,19 @@ async def _dispatch_command(
     return await exec_voice(args, ctx)
 
 
+def _print_startup_config(cfg: HarnessConfig, config_source: str | None) -> None:
+    print(format_startup_config_line(cfg, config_source), flush=True)
+    if warning := warn_config_mismatches(cfg):
+        print(warning, flush=True)
+
+
+def _build_machine(args: argparse.Namespace, profile: DesktopProfile) -> str:
+    binds = resolve_desktop_keybinds(
+        profile.os_id, keybinds_file=args.keybinds_file, inline_keybinds=args.keybinds
+    )
+    return build_machine_description(args.machine, binds, profile=profile)
+
+
 async def _run_async_mode(args: argparse.Namespace) -> int:
     cfg = build_harness_config(args)
     if args.command == "run":
@@ -142,11 +196,10 @@ async def _run_async_mode(args: argparse.Namespace) -> int:
                 basalt,
                 config=cfg,
                 budget=HistoryBudget.for_context(max_ctx),
-                machine=build_machine_description(
-                    args.machine, args.keybinds, profile=backend.profile
-                ),
+                machine=_build_machine(args, backend.profile),
             )
             try:
+                _print_startup_config(cfg, getattr(args, "config_source", None))
                 hud, tts = await _attach_session_hooks(args, session, loop, recorder)
 
                 def _on_abort(reason: str) -> None:

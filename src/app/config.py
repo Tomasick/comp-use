@@ -15,25 +15,25 @@ from adapters.semantic.config import (
 )
 from adapters.stt import (
     all_stt_plugins,
-    available_stt_backends,
     default_stt_python,
     default_tinyasr_bin,
 )
 from adapters.stt.base import opt_str, parse_str_tuple, resolve_path
-from adapters.stt_text import VALID_STREAM_SPLITS
 from adapters.tts.config import TtsConfig, default_tts_config, parse_tts_config
 from app.config_format import format_human_config, format_shell_config
+from app.config_validate import (
+    VALID_BACKENDS,
+    VALID_EFFORTS,
+    VALID_LANGUAGES,
+    VALID_MODES,
+    validate_app_config,
+)
+from app.keybinds import DEFAULT_KEYBINDS_PATH
 from core.types import DEFAULT_CANVAS_H, DEFAULT_CANVAS_W
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config.toml"
 LOCAL_CONFIG_PATH = REPO_ROOT / "config.local.toml"
-VALID_MODES = frozenset({"voice", "chat", "look"})
-VALID_EFFORTS = frozenset({"off", "low", "high"})
-VALID_LANGUAGES = frozenset({"en", "ru"})
-VALID_BACKENDS = frozenset({"auto", "hyprland", "windows"})
-VALID_CURSOR_PARKS = frozenset({"direct", "task", "action"})
-VALID_WIN_CLICK_MODES = frozenset({"mouse", "pen"})
 
 
 def _default_stt_options() -> dict[str, Any]:
@@ -52,6 +52,7 @@ class AppConfig:
     save_logs: bool = True
     show_trace: bool = True
     desktop_machine: str = ""
+    desktop_keybinds_file: Path | None = DEFAULT_KEYBINDS_PATH
     desktop_keybinds: str = ""
     basalt_dir: Path = REPO_ROOT / "basalt"
     basalt_config: Path = REPO_ROOT / "basalt" / "basalt_config.json"
@@ -63,6 +64,7 @@ class AppConfig:
     effort: str = "low"
     reasoning_budget: int = 128
     dynamic_thinking: bool = True
+    thinking_mode: str = "sniper"
     use_grammar: bool = True
     temperature: float = 0.1
     thinking_temperature: float = 0.6
@@ -72,11 +74,12 @@ class AppConfig:
     penalty_last_n: int = 64
     timeout_s: float = 300.0
     max_turns: int = 100
+    max_chain_steps: int = 4
     double_esc_ms: int = 450
     mouse_override: bool = False
     idle_compaction: bool = True
     idle_debounce_s: float = 4.0
-    task_tail_warmup_s: float = 12.0
+    task_tail_warmup_s: float = 3.0
     rebake_idle_s: float = 60.0
     canvas_w: int = DEFAULT_CANVAS_W
     canvas_h: int = DEFAULT_CANVAS_H
@@ -89,6 +92,7 @@ class AppConfig:
     min_frame_diff_pct: float = 0.03
     cursor_park: str = "direct"
     windows_click_mode: str = "mouse"
+    capture_format: str = "cshm"
     hud_enabled: bool = False
     hud_auto_launch: bool = True
     hud_port: int = 8765
@@ -149,35 +153,10 @@ def _section(data: dict[str, Any], name: str) -> dict[str, Any]:
     return val
 
 
-def _validate(cfg: AppConfig) -> AppConfig:
-    checks = (
-        ("[app].mode", cfg.mode, VALID_MODES),
-        ("[app].language", cfg.language, VALID_LANGUAGES),
-        ("[model].effort", cfg.effort, VALID_EFFORTS),
-        ("[platform].backend", cfg.backend, VALID_BACKENDS),
-        ("[session].cursor_park", cfg.cursor_park, VALID_CURSOR_PARKS),
-        ("[session].windows_click_mode", cfg.windows_click_mode, VALID_WIN_CLICK_MODES),
-        ("[stt].backend", cfg.stt_backend, frozenset(available_stt_backends())),
-        ("[stt].stream_split", cfg.stt_stream_split, VALID_STREAM_SPLITS),
-    )
-    for field_name, val, allowed in checks:
-        if val not in allowed:
-            raise ValueError(f"invalid {field_name}={val!r}; expected one of {sorted(allowed)}")
-    if cfg.canvas_w <= 0 or cfg.canvas_h <= 0 or cfg.canvas_w % 16 or cfg.canvas_h % 16:
-        raise ValueError(
-            f"invalid [session].canvas={cfg.canvas_w}x{cfg.canvas_h}; need positive multiples of 16"
-        )
-    if not (0.0 <= cfg.min_frame_diff_pct <= 1.0):
-        raise ValueError(
-            f"invalid [session].min_frame_diff_pct={cfg.min_frame_diff_pct!r}; "
-            "expected a value in 0.0..1.0"
-        )
-    return cfg
-
-
 def _parse_app_and_basalt(data: dict[str, Any], base: Path) -> dict[str, Any]:
     app, desk, bas = _section(data, "app"), _section(data, "desktop"), _section(data, "basalt")
     plat = _section(data, "platform")
+    raw_kf = str(desk.get("keybinds_file", "keybinds.toml")).strip()
     return {
         "mode": str(app.get("mode", "voice")).strip().lower(),
         "language": str(app.get("language", "en")).strip().lower(),
@@ -187,6 +166,7 @@ def _parse_app_and_basalt(data: dict[str, Any], base: Path) -> dict[str, Any]:
         "save_logs": bool(app.get("save_logs", True)),
         "show_trace": bool(app.get("show_trace", True)),
         "desktop_machine": str(desk.get("machine", "")).strip(),
+        "desktop_keybinds_file": resolve_path(raw_kf, base) if raw_kf else None,
         "desktop_keybinds": str(desk.get("keybinds", "")).strip(),
         "basalt_dir": resolve_path(str(bas.get("dir", "basalt")), base),
         "basalt_config": resolve_path(str(bas.get("config", "basalt/basalt_config.json")), base),
@@ -204,6 +184,7 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
         "effort": str(mdl.get("effort", "low")).strip().lower(),
         "reasoning_budget": int(mdl.get("reasoning_budget", 128)),
         "dynamic_thinking": bool(mdl.get("dynamic_thinking", True)),
+        "thinking_mode": str(mdl.get("thinking_mode", "sniper")).strip().lower(),
         "use_grammar": bool(mdl.get("use_grammar", True)),
         "temperature": float(mdl.get("temperature", 0.1)),
         "thinking_temperature": float(mdl.get("thinking_temperature", 0.6)),
@@ -213,11 +194,12 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
         "penalty_last_n": int(mdl.get("penalty_last_n", 64)),
         "timeout_s": float(ses.get("timeout_s", 300.0)),
         "max_turns": int(ses.get("max_turns", 100)),
+        "max_chain_steps": int(ses.get("max_chain_steps", 4)),
         "double_esc_ms": int(ses.get("double_esc_ms", 450)),
         "mouse_override": bool(ses.get("mouse_override", False)),
         "idle_compaction": bool(ses.get("idle_compaction", True)),
         "idle_debounce_s": float(ses.get("idle_debounce_s", 4.0)),
-        "task_tail_warmup_s": float(ses.get("task_tail_warmup_s", 12.0)),
+        "task_tail_warmup_s": float(ses.get("task_tail_warmup_s", 3.0)),
         "rebake_idle_s": float(ses.get("rebake_idle_s", 60.0)),
         "canvas_w": int(ses.get("canvas_w", DEFAULT_CANVAS_W)),
         "canvas_h": int(ses.get("canvas_h", DEFAULT_CANVAS_H)),
@@ -230,6 +212,7 @@ def _parse_model_and_session(data: dict[str, Any]) -> dict[str, Any]:
         "min_frame_diff_pct": float(ses.get("min_frame_diff_pct", 0.03)),
         "cursor_park": str(ses.get("cursor_park", "direct")).strip().lower(),
         "windows_click_mode": str(ses.get("windows_click_mode", "mouse")).strip().lower(),
+        "capture_format": str(ses.get("capture_format", "cshm")).strip().lower(),
     }
 
 
@@ -264,13 +247,14 @@ def _parse_hud_and_stt(data: dict[str, Any], base: Path) -> dict[str, Any]:
 
 
 def _build_from_dict(data: dict[str, Any], base: Path) -> AppConfig:
-    return _validate(
+    cfg: AppConfig = validate_app_config(
         AppConfig(
             **_parse_app_and_basalt(data, base),
             **_parse_model_and_session(data),
             **_parse_hud_and_stt(data, base),
         )
     )
+    return cfg
 
 
 def _merge_toml_tables(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

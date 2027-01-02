@@ -1,0 +1,36 @@
+# OS-aware desktop & app keyboard shortcuts injected into the system prompt.
+# At startup, comp-use loads [common] + [<active_os>] (e.g. [windows] or [hyprland]).
+# Put machine-specific bindings or overrides in gitignored `keybinds.local.toml`
+# (set any key to "" in `keybinds.local.toml` to disable an inherited shortcut).
+
+[common]
+"key!ctrl,t" = "new tab"
+"key!ctrl,w" = "close tab"
+"key!ctrl,shift,t" = "reopen closed tab"
+"key!ctrl,l" = "focus address bar"
+"key!ctrl,f" = "find in page"
+"key!ctrl,a" = "select all"
+"key!ctrl,c" = "copy"
+"key!ctrl,v" = "paste"
+"key!ctrl,z" = "undo"
+
+[windows]
+"key!win" = "Start / search"
+"key!alt,tab" = "switch windows"
+"key!alt,f4" = "close window"
+"key!win,e" = "File Explorer"
+"key!win,r" = "Run dialog"
+"key!win,d" = "show desktop"
+"key!win,tab" = "Task View / virtual desktops"
+"key!win,up" = "maximize window"
+"key!win,left" = "snap window left"
+"key!win,right" = "snap window right"
+"key!win,v" = "clipboard history"
+"key!ctrl,shift,esc" = "Task Manager"
+
+[hyprland]
+# Hyprland has no universal default keybinds — configure yours in `keybinds.local.toml`, e.g.:
+# "key!super,space" = "app launcher"
+# "key!super,return" = "terminal"
+# "key!super,w" = "browser"
+# "key!super,q" = "close window"

@@ -34,14 +34,8 @@ class _FakeVoiceSession:
     def drain_queued_speech(self) -> str:
         return ""
 
-    async def run_task(
-        self,
-        task: str,
-        *,
-        timeout_s: float = 300.0,
-        max_turns: int = 100,
-    ) -> SessionResult:
-        del timeout_s, max_turns
+    async def run_task(self, task: str, **kwargs: object) -> SessionResult:
+        del kwargs
         self.tasks.append(task)
         return SessionResult("done", f"ran {task}", ())
 
@@ -130,10 +124,8 @@ class AppLayerTest(unittest.IsolatedAsyncioTestCase):
             def inject_speech(self, text: str) -> None:
                 self.injected.append(text)
 
-            async def run_task(
-                self, task: str, *, timeout_s: float = 300.0, max_turns: int = 100
-            ) -> SessionResult:
-                del timeout_s, max_turns
+            async def run_task(self, task: str, **kwargs: object) -> SessionResult:
+                del kwargs
                 self.tasks.append(task)
                 if task == "Перейди на YouTube":
                     await gate.wait()
@@ -162,10 +154,8 @@ class AppLayerTest(unittest.IsolatedAsyncioTestCase):
         gate = asyncio.Event()
 
         class _GateSession(_FakeVoiceSession):
-            async def run_task(
-                self, task: str, *, timeout_s: float = 300.0, max_turns: int = 100
-            ) -> SessionResult:
-                del timeout_s, max_turns
+            async def run_task(self, task: str, **kwargs: object) -> SessionResult:
+                del kwargs
                 self.tasks.append(task)
                 if task == "Крути вниз":
                     await gate.wait()
@@ -219,10 +209,8 @@ class AppLayerTest(unittest.IsolatedAsyncioTestCase):
                 self._queue.clear()
                 return joined
 
-            async def run_task(
-                self, task: str, *, timeout_s: float = 300.0, max_turns: int = 100
-            ) -> SessionResult:
-                del timeout_s, max_turns
+            async def run_task(self, task: str, **kwargs: object) -> SessionResult:
+                del kwargs
                 self.tasks.append(task)
                 if task == "Найди Лейн":
                     self.inject_speech("закрой попап")
@@ -244,14 +232,8 @@ class AppLayerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_voice_controller_catches_task_exceptions(self) -> None:
         class _FailingSession(_FakeVoiceSession):
-            async def run_task(
-                self,
-                task: str,
-                *,
-                timeout_s: float = 300.0,
-                max_turns: int = 100,
-            ) -> SessionResult:
-                del task, timeout_s, max_turns
+            async def run_task(self, task: str, **kwargs: object) -> SessionResult:
+                del task, kwargs
                 raise RuntimeError("boom")
 
         loop = asyncio.get_running_loop()

@@ -99,7 +99,7 @@ while [[ $# -gt 0 ]]; do
       EXTRA_ARGS+=("$1" "$2")
       shift 2
       ;;
-    --backend|--language|--machine|--keybinds|--model|--effort|--temperature|--thinking-temperature|--frequency-penalty|--presence-penalty|--repetition-penalty|--penalty-last-n|--reasoning-budget|--double-esc-ms|--idle-debounce-s|--task-tail-warmup-s|--rebake-idle-s|--cursor-park|--windows-click|--timeout|--max-turns|--stt-backend|--stt-stream-split|--stt-bin|--stt-tinyasr-model-dir|--stt-lang|--stt-langs|--stt-threads|--stt-beam|--stt-python|--stt-script|--stt-model-dir|--silence-ms|--onset-ms|--preroll-ms|--chunk-ms|--vad-threshold|--future-ms|--semantic-model-dir|--audio|--mic-device|--runs-dir|--save|--tts-backend|--tts-url|--tts-steps|--tts-voice|--tts-ref-audio|--tts-ref-text)
+    --backend|--language|--machine|--keybinds|--model|--effort|--temperature|--thinking-temperature|--thinking-mode|--frequency-penalty|--presence-penalty|--repetition-penalty|--penalty-last-n|--reasoning-budget|--max-chain-steps|--canvas-w|--canvas-h|--capture-format|--double-esc-ms|--idle-debounce-s|--task-tail-warmup-s|--rebake-idle-s|--cursor-park|--windows-click|--timeout|--max-turns|--stt-backend|--stt-stream-split|--stt-bin|--stt-tinyasr-model-dir|--stt-lang|--stt-langs|--stt-threads|--stt-beam|--stt-python|--stt-script|--stt-model-dir|--silence-ms|--onset-ms|--preroll-ms|--chunk-ms|--vad-threshold|--future-ms|--semantic-model-dir|--audio|--mic-device|--runs-dir|--save|--tts-backend|--tts-url|--tts-steps|--tts-voice|--tts-ref-audio|--tts-ref-text)
       if [[ $# -lt 2 ]]; then
         echo "[start] Missing value for $1" >&2
         exit 2
@@ -112,7 +112,7 @@ while [[ $# -gt 0 ]]; do
       EXTRA_ARGS+=("$1")
       shift
       ;;
-    --grammar|--no-grammar|--mouse-override|--no-mouse-override|--no-idle-compaction|--no-thumbs|--no-voice-prime|--no-semantic|--log|--no-log|--trace|--no-trace|--hud-reasoning|--stt-no-eou|--stt-low-cpu|--tts|--no-tts)
+    --grammar|--no-grammar|--dynamic-thinking|--no-dynamic-thinking|--single-event|--mouse-override|--no-mouse-override|--no-idle-compaction|--no-thumbs|--no-voice-prime|--no-semantic|--log|--no-log|--trace|--no-trace|--hud-reasoning|--stt-no-eou|--stt-low-cpu|--tts|--no-tts)
       EXTRA_ARGS+=("$1")
       shift
       ;;
