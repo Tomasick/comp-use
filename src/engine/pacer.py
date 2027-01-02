@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from core.types import HarnessConfig, RilEvent, RilStep
+from core.types import HarnessConfig, RilEvent, RilStep, RilText
 
 _PRESS_EVENTS = frozenset({"click", "right", "middle", "double", "triple", "key"})
 _CLICK_EVENTS = frozenset({"click", "right", "middle", "double", "triple"})
@@ -114,6 +114,8 @@ class PacingProfile:
             self._is_transition_reply(inner)
         ):
             return "transition"
+        if name in ("keydown", "keyup") or inner.startswith(("keydown!", "keyup!")):
+            return "key_hold"
         if name in _CLICK_EVENTS or inner.startswith(_CLICK_PREFIXES):
             return "click"
         for kind in ("scroll", "drag", "key", "move", "type"):
@@ -158,6 +160,9 @@ class PacingProfile:
             "key": SettlePlan(
                 min(self.instant_ms, self.move_ms), self.move_ms, poll_ms=25, mode="first_change"
             ),
+            "key_hold": SettlePlan(
+                min(25, self.instant_ms), max(60, self.instant_ms), 20, 0, "first_change"
+            ),
             "move": SettlePlan(
                 min(35, self.move_ms), self.move_ms, poll_ms=25, mode="first_change"
             ),
@@ -166,12 +171,45 @@ class PacingProfile:
             ),
         }.get(kind, fixed)
 
-    def plan_settle(self, last_event: RilEvent | None, reply: str) -> SettlePlan:
+    def plan_settle(
+        self,
+        last_event: RilEvent | None,
+        reply: str,
+        *,
+        last_step: RilStep | None = None,
+    ) -> SettlePlan:
         """Classify the finished turn into a fixed, first-change, or stabilize `SettlePlan`."""
         if self.instant_ms <= 0:
             return SettlePlan(0, 0)
-        inner = reply.strip().removeprefix("«").removesuffix("»")
+        if isinstance(last_step, RilText):
+            return self._plan_for_kind("type")
+        inner = _last_chain_segment(reply)
         return self._plan_for_kind(self._action_kind(last_event, inner))
+
+
+def _last_chain_segment(reply: str) -> str:
+    """Extract the final `>`-separated action segment from `reply`, ignoring `;note!`."""
+    body = reply.strip().removeprefix("«").removesuffix("»")
+    in_quote = False
+    escaped = False
+    seg_start = 0
+    for idx, ch in enumerate(body):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+            continue
+        if ch == '"':
+            in_quote = True
+        elif ch == ">":
+            seg_start = idx + 1
+        elif ch == ";":
+            return body[seg_start:idx].strip()
+    return body[seg_start:].strip()
 
 
 def _step_signature(step: RilStep) -> tuple[str, tuple[str, ...]] | None:
@@ -251,6 +289,12 @@ class ActionPacer:
             await cancellable_sleep(cancel_event, delay_ms)
         return delay_ms
 
-    def plan_settle(self, last_event: RilEvent | None, reply: str) -> SettlePlan:
+    def plan_settle(
+        self,
+        last_event: RilEvent | None,
+        reply: str,
+        *,
+        last_step: RilStep | None = None,
+    ) -> SettlePlan:
         """Delegate post-turn settle plan computation to the active profile."""
-        return self.profile.plan_settle(last_event, reply)
+        return self.profile.plan_settle(last_event, reply, last_step=last_step)

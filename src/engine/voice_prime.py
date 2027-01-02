@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from adapters.basalt_proto import BasaltRequestOptions
@@ -38,6 +38,7 @@ class PrimeDeps:
     desktop: DesktopPort
     guard: BridgeInputGuard
     config: HarnessConfig
+    wait_warmup: Callable[[], Awaitable[None]] | None = None
 
 
 def _check_primed_freshness(
@@ -159,6 +160,10 @@ class VoiceScreenPrimer:
             await cancellable_sleep(cancel, PRIME_DEBOUNCE_MS)
             if cancel.is_set():
                 return
+            if self._deps.wait_warmup is not None:
+                await self._deps.wait_warmup()
+                if cancel.is_set():
+                    return
             if await self._has_fresh_primed_frame() or cancel.is_set():
                 return
             frame = await self._deps.guard.run(self._deps.desktop.capture, force=need_full)

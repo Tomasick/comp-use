@@ -291,12 +291,20 @@ class ConversationHistoryTest(unittest.TestCase):
 
     def test_for_context_scales_live_images_safely(self) -> None:
         b12 = HistoryBudget.for_context(12288)
-        self.assertEqual((b12.max_live_images, b12.idle_compact_images), (6, 4))
-        self.assertEqual(HistoryBudget.for_context(16384).max_live_images, 10)
+        self.assertEqual((b12.max_live_images, b12.idle_compact_images), (6, 2))
+        b16 = HistoryBudget.for_context(16384)
+        self.assertEqual(
+            (b16.max_live_images, b16.keep_recent_images, b16.idle_compact_images), (10, 1, 3)
+        )
         b32 = HistoryBudget.for_context(32768)
         self.assertEqual(b32.max_context, 32768)
-        self.assertEqual(b32.max_live_images, 10)
-        self.assertEqual(b32.idle_compact_images, 7)
+        self.assertEqual(b32.max_live_images, 24)
+        self.assertEqual(b32.keep_recent_images, 1)
+        self.assertEqual(b32.max_thumb_images, 2)
+        self.assertEqual(b32.idle_compact_images, 3)
+        self.assertEqual(b32.rebake_min_turns, 25)
+        self.assertEqual(b32.rebake_min_tasks, 3)
+        self.assertEqual(b32.hard_rebake_turns, 50)
         self.assertEqual(b32.target_low_tokens, 5000)
         self.assertEqual(b32.max_archive_text_tokens, 6000)
         self.assertEqual(b32.hot_tail_rebake_tokens, 4500)
@@ -307,24 +315,27 @@ class ConversationHistoryTest(unittest.TestCase):
         self.assertEqual((b64.target_low_tokens, b64.max_archive_text_tokens), (5000, 6000))
         self.assertEqual(b64.max_baked_memory_tokens, 18000)
 
-    def test_32k_budget_compacts_at_10_images_while_preserving_long_text(self) -> None:
+    def test_32k_budget_compacts_at_24_images_while_preserving_long_text(self) -> None:
         history = ConversationHistory("SYS", HistoryBudget.for_context(32768))
-        for i in range(10):
-            self.assertEqual(history.maybe_compact(pending_image=True), 0)
+        for i in range(24):
+            self.assertEqual(history.maybe_compact(pending_image=True, pending_image_tokens=920), 0)
             history.append(
                 HistoryTurn(
                     f"frame_{i}.bmp",
                     "длинная команда " * 20,
                     f"s{i}",
                     f"«click!{i},{i}»",
+                    image_tokens=920,
                     reasoning="размышление " * 15,
                     reasoning_tokens=150,
+                    thumb_path=f"thumb_{i}.bmp",
                 )
             )
-        self.assertEqual(history.live_image_count(), 10)
-        self.assertEqual(history.maybe_compact(pending_image=True), 8)
-        self.assertEqual(history.live_image_count(), 2)
-        self.assertEqual(len(history.turns), 10)
+        self.assertEqual(history.live_image_count(), 24)
+        self.assertGreater(history.maybe_compact(pending_image=True, pending_image_tokens=920), 0)
+        self.assertEqual(history.live_image_count(), 1)
+        self.assertEqual(history.thumb_image_count(), 2)
+        self.assertEqual(len(history.turns), 24)
         self.assertTrue(all(t.reasoning == "" for t in history.turns[:-2]))
         self.assertTrue(all(t.reasoning for t in history.turns[-2:]))
         self.assertTrue(history.has_unfolded_reasoning())

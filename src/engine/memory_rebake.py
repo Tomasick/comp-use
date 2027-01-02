@@ -6,31 +6,25 @@ import asyncio
 import contextlib
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
 from adapters.basalt_proto import BasaltRequestOptions
-from core.memory import assemble_system_prompt, prefilter_hot_tail
-from core.memory_distill import (
-    apply_distill_patch,
-    build_distiller_messages,
-    parse_distiller_output,
-)
+from core.memory import prefilter_hot_tail
+from core.memory_distill import build_distiller_messages, parse_distiller_output
 from core.types import HarnessConfig
 from engine.history import ConversationHistory
+from engine.memory_rebake_state import (
+    DEFAULT_REBAKE_POLICY,
+    TERMINAL_STATUSES,
+    PendingRebake,
+    RebakePolicy,
+    build_pending_rebake,
+    remaining_sleep_ms,
+)
+from engine.memory_rebake_state import DISTILL_MAX_TOKENS as DISTILL_MAX_TOKENS
+from engine.memory_rebake_state import WARMUP_USER_PROMPT as WARMUP_USER_PROMPT
 from engine.pacer import cancellable_sleep
 from engine.ports import InferencePort
-
-WARMUP_USER_PROMPT = "Ready."
-DISTILL_MAX_TOKENS = 2048
-_TERMINAL_STATUSES = frozenset({"done", "answer", "fail", "interrupted", "max_turns"})
-
-
-@dataclass(frozen=True, slots=True)
-class _RebakePolicy:
-    keep_recent_turns: int = 0
-    fold_kept: bool = False
-    fallback_compact: bool = False
 
 
 class IdleMemoryManager:
@@ -50,9 +44,13 @@ class IdleMemoryManager:
         self._config = config
         self._now_hhmm = now_hhmm or (lambda: time.strftime("%H:%M"))
         self._on_event = on_event
+        self._clock_s: Callable[[], float] = time.monotonic
         self._task: asyncio.Task[None] | None = None
         self._cancel = asyncio.Event()
         self._failed_rebake_version: int | None = None
+        self._pending_rebake: PendingRebake | None = None
+        self._idle_since_s: float | None = None
+        self._level2_inflight = False
         self._voice_active = False
         self._task_active = False
         self._rebake_needed = False
@@ -69,6 +67,7 @@ class IdleMemoryManager:
         """Block idle scheduling while a live `AgentSession.run_task()` is running."""
         self._task_active = active
         if active:
+            self._idle_since_s = None
             self.cancel_now()
 
     def reset(self) -> None:
@@ -77,17 +76,21 @@ class IdleMemoryManager:
         self._task_active = False
         self._rebake_needed = False
         self._failed_rebake_version = None
+        self._pending_rebake = None
+        self._idle_since_s = None
+        self._level2_inflight = False
 
     def notify_voice_active(self, active: bool) -> None:
         """Block or cancel idle timers while microphone VAD speech is active."""
         self._voice_active = active
         if active:
-            self.cancel_now()
+            if not self._level2_inflight:
+                self.cancel_now()
             return
         if (
             not self._task_active
             and self.should_schedule()
-            and (self._task is None or self._task.done())
+            and (self._cancel.is_set() or self._task is None or self._task.done())
         ):
             self._start_cycle(immediate_rebake=self._rebake_needed)
 
@@ -106,9 +109,10 @@ class IdleMemoryManager:
 
     def schedule_after_task(self, status: str) -> None:
         """Schedule Level-2/3 idle work after any terminal task boundary."""
-        if status not in _TERMINAL_STATUSES:
+        if status not in TERMINAL_STATUSES:
             return
         self._history.mark_task_completed()
+        self._idle_since_s = self._clock_s()
         if not self._config.idle_compaction or self._voice_active or self._task_active:
             return
         if self._rebake_needed or self.should_schedule():
@@ -135,6 +139,14 @@ class IdleMemoryManager:
             return
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
+
+    async def wait_level2_warmup(self, timeout_s: float = 0.4) -> None:
+        """Let an in-flight fast Level-2 warmup finish before speculative voice priming."""
+        task = self._task
+        if not self._level2_inflight or task is None or task.done():
+            return
+        with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
+            await asyncio.wait_for(asyncio.shield(task), timeout=timeout_s)
 
     async def _collect_stream(
         self,
@@ -172,18 +184,31 @@ class IdleMemoryManager:
         warmup_msgs = self._history.build_messages_for(
             self._history.system_prompt, shadow, trailing_user=WARMUP_USER_PROMPT
         )
-        if await self._shadow_warmup(warmup_msgs, cancel) and self._history.commit_idle_compact(
-            snap_ver, shadow
-        ):
+        self._level2_inflight = True
+        try:
+            done = await self._shadow_warmup(warmup_msgs, cancel)
+        finally:
+            self._level2_inflight = False
+        if done and self._history.commit_idle_compact(snap_ver, shadow):
             self._emit("idle_compact_committed")
 
+    async def _warmup_and_commit_pending(
+        self, cancel: asyncio.Event, pending: PendingRebake
+    ) -> bool:
+        msgs = self._history.build_messages_for(
+            pending.new_sys, pending.remaining, trailing_user=WARMUP_USER_PROMPT
+        )
+        if await self._shadow_warmup(msgs, cancel) and self._history.commit_rebake(
+            pending.version, pending.candidate, list(pending.remaining)
+        ):
+            self._pending_rebake = self._failed_rebake_version = None
+            self._rebake_needed = False
+            self._emit("rebake_committed")
+            return True
+        return False
+
     async def _apply_patch_and_warmup(
-        self,
-        cancel: asyncio.Event,
-        snap_ver: int,
-        raw: str,
-        rollover_count: int,
-        policy: _RebakePolicy,
+        self, cancel: asyncio.Event, snap_ver: int, raw: str, rollover: int, policy: RebakePolicy
     ) -> bool:
         patch = parse_distiller_output(raw)
         if patch is None:
@@ -192,60 +217,50 @@ class IdleMemoryManager:
             if policy.fallback_compact:
                 await self._run_level2_warmup(cancel, snap_ver)
             return False
-        budget = self._history.budget
-        candidate = apply_distill_patch(
-            self._history.baked_memory,
+        self._pending_rebake = build_pending_rebake(
+            self._history,
             patch,
             now_hhmm=self._now_hhmm(),
-            max_ledger_tokens=budget.max_ledger_tokens,
-            max_episodes_tokens=budget.max_baked_memory_tokens,
-            drop_oldest_episodes=rollover_count,
+            rollover_count=rollover,
+            policy=policy,
+            snap_ver=snap_ver,
         )
-        _, kept = self._history.collect_distill_records(keep_recent_turns=policy.keep_recent_turns)
-        remaining = self._history.fold_turns_shadow(kept) if policy.fold_kept else kept
-        new_sys = assemble_system_prompt(self._history.base_system_prompt, candidate)
-        warmup_msgs = self._history.build_messages_for(
-            new_sys, remaining, trailing_user=WARMUP_USER_PROMPT
-        )
-        if await self._shadow_warmup(warmup_msgs, cancel) and self._history.commit_rebake(
-            snap_ver, candidate, remaining
-        ):
-            self._failed_rebake_version = None
-            self._rebake_needed = False
-            self._emit("rebake_committed")
-            return True
-        return False
+        return await self._warmup_and_commit_pending(cancel, self._pending_rebake)
 
     async def _run_distill_and_warmup(
-        self,
-        cancel: asyncio.Event,
-        snap_ver: int,
-        filtered: str,
-        policy: _RebakePolicy,
+        self, cancel: asyncio.Event, snap_ver: int, filtered: str, policy: RebakePolicy
     ) -> bool:
         baked = self._history.baked_memory
-        rollover_count = len(baked.episodes) // 2 if self._history.needs_epoch_rollover() else 0
-        distill_msgs = build_distiller_messages(
-            baked.ledger, filtered, rollover_episodes=baked.episodes[:rollover_count]
+        rollover = len(baked.episodes) // 2 if self._history.needs_epoch_rollover() else 0
+        msgs = build_distiller_messages(
+            baked.ledger, filtered, rollover_episodes=baked.episodes[:rollover]
         )
-        distill_opts = BasaltRequestOptions(
+        opts = BasaltRequestOptions(
             max_tokens=DISTILL_MAX_TOKENS,
             temperature=0.0,
             effort="off",
             grammar=None,
             session_id=f"{self._inference.session_id}-distill",
         )
-        raw, completed = await self._collect_stream(distill_msgs, distill_opts, cancel)
-        if not completed:
-            return False
-        return await self._apply_patch_and_warmup(cancel, snap_ver, raw, rollover_count, policy)
+        raw, completed = await self._collect_stream(msgs, opts, cancel)
+        return (
+            await self._apply_patch_and_warmup(cancel, snap_ver, raw, rollover, policy)
+            if completed
+            else False
+        )
 
     async def _run_rebake(
         self,
         cancel: asyncio.Event,
         snap_ver: int,
-        policy: _RebakePolicy = _RebakePolicy(),
+        policy: RebakePolicy = DEFAULT_REBAKE_POLICY,
     ) -> bool:
+        pending = self._pending_rebake
+        if pending is not None:
+            if pending.matches(snap_ver, policy):
+                return await self._warmup_and_commit_pending(cancel, pending)
+            if pending.version != snap_ver:
+                self._pending_rebake = None
         records, kept = self._history.collect_distill_records(
             keep_recent_turns=policy.keep_recent_turns
         )
@@ -265,18 +280,20 @@ class IdleMemoryManager:
         return await self._run_distill_and_warmup(cancel, snap_ver, filtered, policy)
 
     async def run_emergency_rebake(self, *, cancel_event: asyncio.Event | None = None) -> bool:
-        """Emergency valve at ~70% context: distill backlog, keep last 2 turns with notes."""
+        """Emergency valve at ~70% non-image context: distill backlog, keep folded notes."""
         await self.cancel_and_wait()
         if cancel_event is not None and cancel_event.is_set():
             return False
         cancel = cancel_event if cancel_event is not None else asyncio.Event()
         keep_n = max(2, self._history.budget.keep_recent_images)
         return await self._run_rebake(
-            cancel, self._history.version, _RebakePolicy(keep_recent_turns=keep_n)
+            cancel,
+            self._history.version,
+            RebakePolicy(keep_recent_turns=keep_n, fold_kept=True),
         )
 
     async def check_post_turn_rebake(self, cancel_event: asyncio.Event) -> None:
-        """Trigger emergency rebake at ~70% context or mark hard rebake at task boundary."""
+        """Trigger emergency rebake at ~70% non-image context or mark hard rebake."""
         if self._history.needs_emergency_rebake():
             await self.run_emergency_rebake(cancel_event=cancel_event)
         elif self._history.needs_hard_rebake():
@@ -292,15 +309,20 @@ class IdleMemoryManager:
         return cancel.is_set() or self._voice_active or self._task_active
 
     async def _run_hard_cycle(self, cancel: asyncio.Event, hard_s: float) -> None:
-        if hard_s > 0:
-            await cancellable_sleep(cancel, int(hard_s * 1000))
+        rem_ms = remaining_sleep_ms(hard_s, self._idle_since_s, self._clock_s())
+        if rem_ms > 0:
+            await cancellable_sleep(cancel, rem_ms)
         if self._should_abort(cancel):
             return
         keep_n = 2 if len(self._history.turns) > 2 else 0
-        policy = _RebakePolicy(
-            keep_recent_turns=keep_n, fold_kept=keep_n > 0, fallback_compact=True
-        )
+        policy = RebakePolicy(keep_recent_turns=keep_n, fold_kept=keep_n > 0, fallback_compact=True)
         await self._run_rebake(cancel, self._history.version, policy)
+
+    async def _sleep_until(self, cancel: asyncio.Event, target_s: float) -> bool:
+        rem_ms = remaining_sleep_ms(target_s, self._idle_since_s, self._clock_s())
+        if rem_ms > 0:
+            await cancellable_sleep(cancel, rem_ms)
+        return not self._should_abort(cancel)
 
     async def _run_cycle(self, cancel: asyncio.Event, *, immediate_rebake: bool) -> None:
         try:
@@ -308,21 +330,20 @@ class IdleMemoryManager:
             if immediate_rebake:
                 await self._run_hard_cycle(cancel, hard_s)
                 return
-            await cancellable_sleep(cancel, int(warmup_s * 1000))
-            if self._should_abort(cancel):
+            if not await self._sleep_until(cancel, warmup_s):
                 return
-            need_l2 = (
+            if (
                 self._history.has_unfolded_reasoning()
                 or self._history.live_image_count() >= self._history.budget.idle_compact_images
-            )
-            if need_l2:
+            ):
                 await self._run_level2_warmup(cancel, self._history.version)
-            if self._should_abort(cancel) or self._history.version == self._failed_rebake_version:
+            if (
+                self._should_abort(cancel)
+                or self._history.version == self._failed_rebake_version
+                or not self._history.meets_soft_rebake_threshold()
+            ):
                 return
-            if not self._history.meets_soft_rebake_threshold():
-                return
-            await cancellable_sleep(cancel, int((rebake_s - warmup_s) * 1000))
-            if not self._should_abort(cancel):
+            if await self._sleep_until(cancel, rebake_s):
                 await self._run_rebake(cancel, self._history.version)
         except Exception as exc:
             self._emit(f"idle_memory_error:{exc}")

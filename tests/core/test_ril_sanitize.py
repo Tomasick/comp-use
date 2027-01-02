@@ -73,6 +73,11 @@ class RilSanitizeTest(unittest.TestCase):
             self.assertEqual(clean, raw, raw)
             self.assertIsNone(stripped, raw)
         self.assertEqual(sanitize_typed_reply("«click!100,200»"), ("«click!100,200»", None))
+        for chain in (
+            '«type!"hello">key!return»',
+            '«key!ctrl,t>type!"youtube.com">key!return»',
+        ):
+            self.assertEqual(sanitize_typed_reply(chain), (chain, None))
 
     def test_sanitize_typed_reply_and_all_garbage_fallback(self) -> None:
         corrupted = r"""«type!"bash '/a/b.sh'\"›key!return›noop!›note!"»"""

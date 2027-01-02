@@ -9,6 +9,7 @@ from core.types import HarnessConfig
 from engine.reasoning import (
     BASALT_WRAP_UP,
     compress_reasoning,
+    compute_max_tokens,
     estimate_tokens,
     prepare_turn_reasoning,
     strip_wrap_up,
@@ -80,6 +81,17 @@ class ReasoningHelpersTest(unittest.TestCase):
         cleaned_no_sse, est_no_sse = prepare_turn_reasoning("Открыть чат.", None)
         self.assertEqual(cleaned_no_sse, "Открыть чат.")
         self.assertEqual(est_no_sse, estimate_tokens("Открыть чат."))
+
+    def test_compute_max_tokens_scales_with_effort_and_budget(self) -> None:
+        self.assertEqual(compute_max_tokens("off", 128), 256)
+        self.assertEqual(compute_max_tokens("high", 512, suppress_thinking=True), 256)
+        self.assertEqual(compute_max_tokens("low", 96), 1024)
+        self.assertEqual(compute_max_tokens("low", 128), 1024)
+        self.assertEqual(compute_max_tokens("low", 2048), 2304)
+        self.assertEqual(compute_max_tokens("low", 0), 1024)
+        self.assertEqual(compute_max_tokens("high", 0), 2048)
+        self.assertEqual(compute_max_tokens("high", 512), 1024)
+        self.assertEqual(compute_max_tokens("high", 2048), 2304)
 
 
 class SessionReasoningHistoryTest(unittest.IsolatedAsyncioTestCase):

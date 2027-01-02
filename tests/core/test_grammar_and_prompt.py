@@ -11,6 +11,7 @@ from core.prompt import (
     DEFAULT_HYPRLAND_MACHINE,
     DEFAULT_WINDOWS_MACHINE,
     WINDOWS_PROFILE,
+    build_chain_system_prompt,
     build_machine_description,
     build_system_prompt,
 )
@@ -38,6 +39,35 @@ class GrammarAndPromptTest(unittest.TestCase):
         self.assertIn('"noop!"', grammar)
         self.assertNotIn('"zoom!"', grammar)
         self.assertNotIn("zoom ::=", grammar)
+
+    def test_chain_grammar_and_prompt_contract(self) -> None:
+        grammar = build_grammar(enabled=True, max_chain_steps=4)
+        assert grammar is not None
+        for line in grammar.splitlines():
+            lhs = line.split("::=", 1)[0].strip()
+            self.assertRegex(lhs, r"^[a-z][a-z0-9-]*$", f"invalid GBNF rule name: {lhs!r}")
+        self.assertEqual(grammar.count("("), grammar.count(")"))
+        self.assertIn("lead-action", grammar)
+        self.assertIn("follow-action", grammar)
+        self.assertIn("scroll-rel", grammar)
+        self.assertEqual(grammar.count('(">" follow-action)?'), 3)
+        follow_line = next(
+            line for line in grammar.splitlines() if line.startswith("follow-action")
+        )
+        for forbidden in ("click", "done", "fail", "answer", "noop"):
+            self.assertNotIn(forbidden, follow_line)
+
+        box = compute_letterbox(MonitorGeometry(name="HDMI-A-1", physical_w=1920, physical_h=1080))
+        prompt = build_chain_system_prompt(box, max_chain_steps=4)
+        self.assertEqual(prompt, build_chain_system_prompt(box, max_chain_steps=4))
+        self.assertIn("# Action chains", prompt)
+        self.assertIn("Pointer Lock", prompt)
+        self.assertIn("move!X,Y", prompt)
+        for program in re.findall(r"«[^«»]*![^«»]*»", prompt):
+            steps = RilReader().feed(program)
+            self.assertTrue(steps, program)
+            for step in steps:
+                self.assertIsNone(validate_step(step), program)
 
     def test_prompt_uses_native_qwen4_1000x1000_without_pixel_hints(self) -> None:
         box = compute_letterbox(MonitorGeometry(name="DP-1", physical_w=2560, physical_h=1440))

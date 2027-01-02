@@ -177,13 +177,24 @@ async def _finish_settled[TFrame: _FrameLike](
 
 
 async def _debounce_frame[TFrame: _FrameLike](frame: TFrame, rt: _SettleRuntime[TFrame]) -> TFrame:
-    if rt.plan.debounce_ms <= 0:
-        return frame
     await cancellable_sleep(rt.cancel_event, rt.plan.debounce_ms)
     if rt.cancel_event.is_set():
         return frame
     latest = await asyncio.to_thread(rt.probe_fn)
     return latest if _frame_is_significant(latest, rt.change_filter) else frame
+
+
+async def _settle_with_early_encode[TFrame: _FrameLike](
+    frame: TFrame, rt: _SettleRuntime[TFrame]
+) -> TFrame:
+    early = await _finish_settled(frame, rt)
+    await cancellable_sleep(rt.cancel_event, rt.plan.debounce_ms)
+    if rt.cancel_event.is_set():
+        return early
+    latest = await asyncio.to_thread(rt.probe_fn)
+    if _frame_is_significant(latest, rt.change_filter):
+        return await _finish_settled(latest, rt)
+    return early
 
 
 async def _poll_first_change[TFrame: _FrameLike](rt: _SettleRuntime[TFrame]) -> TFrame | None:
@@ -192,10 +203,11 @@ async def _poll_first_change[TFrame: _FrameLike](rt: _SettleRuntime[TFrame]) -> 
     while not rt.cancel_event.is_set():
         frame = await asyncio.to_thread(rt.probe_fn)
         if _frame_is_significant(frame, rt.change_filter):
-            if _is_major_change(frame):
+            if _is_major_change(frame) or rt.plan.debounce_ms <= 0:
                 return await _finish_settled(frame, rt)
-            settled = await _debounce_frame(frame, rt)
-            return await _finish_settled(settled, rt)
+            if rt.on_frame_ready is not None:
+                return await _settle_with_early_encode(frame, rt)
+            return await _finish_settled(await _debounce_frame(frame, rt), rt)
         remaining = int(deadline - rt.now())
         if remaining <= 0:
             return _as_unchanged(frame)
@@ -203,22 +215,39 @@ async def _poll_first_change[TFrame: _FrameLike](rt: _SettleRuntime[TFrame]) -> 
     return None
 
 
+async def _finish_stabilized[TFrame: _FrameLike](
+    last_changed: TFrame,
+    early: TFrame | None,
+    rt: _SettleRuntime[TFrame],
+) -> TFrame:
+    if early is not None and last_changed is early:
+        return early
+    return await _finish_settled(last_changed, rt)
+
+
 async def _poll_stabilize[TFrame: _FrameLike](rt: _SettleRuntime[TFrame]) -> TFrame | None:
     deadline = rt.now() + rt.plan.max_wait_ms
     await cancellable_sleep(rt.cancel_event, rt.plan.initial_ms)
     last_changed: TFrame | None = None
+    early: TFrame | None = None
     while not rt.cancel_event.is_set():
         frame = await asyncio.to_thread(rt.probe_fn)
         if _frame_is_significant(frame, rt.change_filter):
-            last_changed = frame
+            if early is None and rt.on_frame_ready is not None:
+                early = await _finish_settled(frame, rt)
+                last_changed = early
+            else:
+                last_changed = frame
         elif last_changed is not None:
-            return await _finish_settled(last_changed, rt)
+            return await _finish_stabilized(last_changed, early, rt)
         else:
             return _as_unchanged(frame)
         remaining = int(deadline - rt.now())
         if remaining <= 0:
+            if early is not None:
+                return early
             if last_changed is not None:
-                return await _finish_settled(last_changed, rt)
+                return await _finish_stabilized(last_changed, early, rt)
             return _as_unchanged(frame)
         await cancellable_sleep(rt.cancel_event, min(rt.plan.poll_ms, remaining))
     return None

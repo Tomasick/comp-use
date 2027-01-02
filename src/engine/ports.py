@@ -169,6 +169,8 @@ class StreamState:
     finish_reason: str | None = None
     executed_steps: list[dict[str, Any]] | None = None
     last_event: RilEvent | None = None
+    last_step: RilStep | None = None
+    chain_aborted: bool = False
     note: str = ""
     action_done_ms: float | None = None
 

@@ -105,6 +105,20 @@ class ActionPacerTest(unittest.IsolatedAsyncioTestCase):
         pacer.reset()
         self.assertEqual(pacer.compute_pre_delay_ms(ev, frame_changed=False), 0)
 
+    def test_plan_settle_uses_last_step_in_chain(self) -> None:
+        prof = PacingProfile.from_config(HarnessConfig(settle_ms=25))
+        type_plan = prof.plan_settle(
+            RilEvent("key", ("ctrl", "t")),
+            '«key!ctrl,t>type!"youtube.com"»',
+            last_step=RilText("youtube.com"),
+        )
+        self.assertEqual((type_plan.mode, type_plan.max_wait_ms), ("first_change", 100))
+        ret_plan = prof.plan_settle(
+            RilEvent("key", ("return",)),
+            '«key!ctrl,t>type!"youtube.com">key!return;note!"nav"»',
+        )
+        self.assertEqual((ret_plan.mode, ret_plan.max_wait_ms), ("first_change", 260))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,15 +18,25 @@ _STRICT_CLOSED_RE = re.compile(
 _STRICT_OPEN_RE = re.compile(
     r'^«(?!(?:pause|wait|noop)!)([a-z]+!(?:[^"\\«»>]|"(?:[^"\\«»]|\\.)*"?)*)$'
 )
+_STRICT_CHAIN_CLOSED_RE = re.compile(
+    r'^«(?!(?:pause|wait|noop)!)([a-z]+!(?:[^"\\«»]|"(?:[^"\\«»]|\\.)*")*)»'
+)
+_STRICT_CHAIN_OPEN_RE = re.compile(
+    r'^«(?!(?:pause|wait|noop)!)([a-z]+!(?:[^"\\«»]|"(?:[^"\\«»]|\\.)*"?)*)$'
+)
 
 
-def _fast_extract_strict(answer: str, finished: bool) -> tuple[str, bool] | None:
-    """Linear fast-path for GBNF-constrained single-event `«...»` responses."""
+def _fast_extract_strict(
+    answer: str, finished: bool, *, single_event: bool
+) -> tuple[str, bool] | None:
+    """Linear fast-path for GBNF-constrained single-event or bounded-chain `«...»` responses."""
     if not answer.startswith("«"):
         return None
-    if match := _STRICT_CLOSED_RE.match(answer):
+    closed_re = _STRICT_CLOSED_RE if single_event else _STRICT_CHAIN_CLOSED_RE
+    open_re = _STRICT_OPEN_RE if single_event else _STRICT_CHAIN_OPEN_RE
+    if match := closed_re.match(answer):
         return match.group(0), True
-    if not finished and _STRICT_OPEN_RE.match(answer):
+    if not finished and open_re.match(answer):
         return answer, False
     return None
 
@@ -43,8 +53,8 @@ def extract_program(
     Returns `(normalized_text, program_closed)`. Safe to call repeatedly as `answer` grows:
     any prefix emitted on an earlier call is never rewritten.
     """
-    if single_event and strict_grammar:
-        fast = _fast_extract_strict(answer, finished)
+    if strict_grammar:
+        fast = _fast_extract_strict(answer, finished, single_event=single_event)
         if fast is not None:
             return fast
     return ProgramNormalizer(answer, finished, single_event).run()

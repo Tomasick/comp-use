@@ -9,10 +9,21 @@ from core.memory import estimate_tokens
 __all__ = [
     "BASALT_WRAP_UP",
     "compress_reasoning",
+    "compute_max_tokens",
     "estimate_tokens",
     "prepare_turn_reasoning",
     "strip_wrap_up",
 ]
+
+
+def compute_max_tokens(effort: str, budget: int, *, suppress_thinking: bool = False) -> int:
+    """Compute response `max_tokens` headroom for the active effort and reasoning budget."""
+    if effort == "off" or suppress_thinking:
+        return 256
+    if budget > 0:
+        return max(1024, budget + 256)
+    return 2048 if effort == "high" else 1024
+
 
 BASALT_WRAP_UP = "I have thought about this long enough; time to give my answer."
 _WHITESPACE_RE = re.compile(r"\s+")

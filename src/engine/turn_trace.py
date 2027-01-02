@@ -13,6 +13,7 @@ from engine.ports import (
     TurnDatasetRecord,
     TurnMetrics,
 )
+from engine.reasoning import BASALT_WRAP_UP
 
 
 def _hash_content(hasher: Any, content: Any) -> None:
@@ -111,6 +112,7 @@ def finish_turn_artifacts(
         "cached_tokens": st.cached_tokens,
         "completion_tokens": st.completion_tokens,
         "reasoning_tokens": st.reasoning_tokens,
+        "thinking_wrapped": BASALT_WRAP_UP in st.reasoning,
         "frame_changed": metrics.frame_changed,
     }
     trace_dict, live_line = finalize_turn_trace(

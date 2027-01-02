@@ -98,7 +98,7 @@ class SessionCaptureDedupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res2.traces[0]["meta"]["n_vis_tokens"], 0)
         second_user = inference.calls[1][-1]["content"]
         self.assertIsInstance(second_user, str)
-        self.assertIn("Screen unchanged since last frame.", second_user)
+        self.assertIn("screen=unchanged", second_user)
 
     async def test_reset_forces_full_frame_on_next_task(self) -> None:
         d = BasaltDelta
@@ -335,7 +335,7 @@ class SessionCaptureDedupTest(unittest.IsolatedAsyncioTestCase):
         res = await AgentSession(_NoisyLoopDesktop(), inf, config=cfg).run_task("Repeat click")
         self.assertEqual([t.frame_changed for t in res.turns], [True, True, False])
         self.assertEqual(res.traces[2]["meta"]["n_vis_tokens"], 0)
-        self.assertIn("Screen unchanged since last frame.", inf.calls[2][-1]["content"])
+        self.assertIn("screen=unchanged", inf.calls[2][-1]["content"])
 
 
 if __name__ == "__main__":

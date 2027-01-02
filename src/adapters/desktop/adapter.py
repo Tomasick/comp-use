@@ -140,6 +140,7 @@ class DesktopBridgeAdapter:
             payload["probe_only"] = True
         if encode_cached:
             payload["encode_cached"] = True
+        payload["capture_format"] = self._config.capture_format
         if not probe_only and self._config.thumb_w > 0 and self._config.thumb_h > 0:
             payload["thumb_w"] = self._config.thumb_w
             payload["thumb_h"] = self._config.thumb_h

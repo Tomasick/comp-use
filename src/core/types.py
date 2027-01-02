@@ -129,6 +129,7 @@ class HarnessConfig:
     penalty_last_n: int = 64
     reasoning_budget_tokens: int = 128
     dynamic_thinking: bool = True
+    thinking_mode: str = "sniper"
     language: str = "en"
     min_press_gap_ms: int = 90
     repeat_cooldown_ms: int = 450
@@ -140,10 +141,14 @@ class HarnessConfig:
     noop_wait_ms: int = 350
     double_esc_ms: int = 450
     mouse_override: bool = False
-    single_event: bool = True
+    single_event: bool = False
+    max_chain_steps: int = 4
+    chain_step_gap_ms: int = 25
+    chain_opener_gate_ms: int = 320
+    chain_focus_gate_ms: int = 180
     idle_compaction: bool = True
     idle_debounce_s: float = 4.0
-    task_tail_warmup_s: float = 12.0
+    task_tail_warmup_s: float = 3.0
     rebake_idle_s: float = 60.0
     thumb_w: int = 512
     thumb_h: int = 288
@@ -157,3 +162,9 @@ class HarnessConfig:
     windows_click_mode: str = "mouse"
     tts_spoken_style: bool = False
     preencode: bool = True
+    capture_format: str = "cshm"
+
+    @property
+    def effective_max_chain_steps(self) -> int:
+        """Return active chain step cap (`1` when `single_event` is forced)."""
+        return 1 if self.single_event else max(1, self.max_chain_steps)

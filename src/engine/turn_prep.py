@@ -17,10 +17,10 @@ from core.ril_program import classify_closing, extract_ending, extract_program
 from core.ril_reader import validate_step
 from core.ril_sanitize import sanitize_typed_reply
 from core.types import HarnessConfig, LetterboxSpec, RilEvent, RilStep
-from engine.history_models import HistoryTurn
+from engine.history_models import SCREEN_UNCHANGED_MARKER, HistoryTurn
 from engine.input_guard import BridgeInputGuard
 from engine.ports import DesktopPort, StreamState, TurnMetrics
-from engine.reasoning import prepare_turn_reasoning
+from engine.reasoning import compute_max_tokens, prepare_turn_reasoning
 
 
 def validate_runtime_step(
@@ -51,22 +51,25 @@ class StampState:
     last_action_ms: float | None
     held: list[str]
     last_error: str | None
+    goal_reminder: str | None = None
 
 
 def build_turn_stamp(frame: CapturedFrame, state: StampState) -> str:
-    """Build the per-frame metadata stamp sent alongside the screenshot."""
+    """Build the compact per-frame metadata stamp sent alongside the screenshot."""
     parts: list[str] = []
     if state.last_action_ms is not None:
         age_s = max(0.0, (state.now_ms - state.last_action_ms) / 1000.0)
-        parts.append(f"Taken {age_s:.2f} s after your last action.")
+        parts.append(f"dt={age_s:.2f}s")
     if state.held:
-        parts.append(f"Held down: {', '.join(state.held)}.")
+        parts.append(f"held={','.join(state.held)}")
     if state.last_error:
-        parts.append(f"Error in your last action: {state.last_error}.")
+        parts.append(f"err={state.last_error}")
     if not frame.changed:
-        parts.append("Screen unchanged since last frame.")
+        parts.append(SCREEN_UNCHANGED_MARKER)
     if frame.pointer is not None:
-        parts.append(f"The pointer is at {frame.pointer[0]},{frame.pointer[1]} (0..1000).")
+        parts.append(f"ptr={frame.pointer[0]},{frame.pointer[1]}")
+    if state.goal_reminder:
+        parts.append(f'goal="{state.goal_reminder}"')
     return " ".join(parts)
 
 
@@ -97,7 +100,7 @@ def build_request_options(config: HarnessConfig, grammar: str | None) -> BasaltR
     """Build Basalt request options matching the active harness config."""
     thinking = config.effort != "off"
     return BasaltRequestOptions(
-        max_tokens=256 if not thinking else 1024,
+        max_tokens=compute_max_tokens(config.effort, config.reasoning_budget_tokens),
         temperature=config.temperature,
         effort=config.effort,
         grammar=grammar,
@@ -244,25 +247,33 @@ async def capture_turn_frame(
     return frame, True if frame.changed else need_full
 
 
+def advance_stream_chunk_ext(
+    st: StreamState, delta: BasaltDelta, elapsed_ms: float, config: HarnessConfig
+) -> tuple[str | None, bool, bool]:
+    """Update `st` for one delta; return `(new_chunk_or_none, aborted_for_loop, closed)`."""
+    record_stream_delta(st, delta, elapsed_ms)
+    if not st.raw_text or (not delta.text and not delta.finished):
+        return None, False, False
+    if delta.text and maybe_abort_loop(st):
+        return None, True, False
+    st.normalized, closed = extract_program(
+        st.raw_text,
+        delta.finished,
+        single_event=config.effective_max_chain_steps <= 1,
+        strict_grammar=config.use_grammar,
+    )
+    if len(st.normalized) <= st.consumed:
+        return None, False, closed
+    chunk, st.consumed = st.normalized[st.consumed :], len(st.normalized)
+    return chunk, False, closed
+
+
 def advance_stream_chunk(
     st: StreamState, delta: BasaltDelta, elapsed_ms: float, config: HarnessConfig
 ) -> tuple[str | None, bool]:
     """Update `st` for one delta; return `(new_chunk_or_none, aborted_for_loop)`."""
-    record_stream_delta(st, delta, elapsed_ms)
-    if not st.raw_text or (not delta.text and not delta.finished):
-        return None, False
-    if delta.text and maybe_abort_loop(st):
-        return None, True
-    st.normalized, _ = extract_program(
-        st.raw_text,
-        delta.finished,
-        single_event=config.single_event,
-        strict_grammar=config.use_grammar,
-    )
-    if len(st.normalized) <= st.consumed:
-        return None, False
-    chunk, st.consumed = st.normalized[st.consumed :], len(st.normalized)
-    return chunk, False
+    chunk, aborted, _closed = advance_stream_chunk_ext(st, delta, elapsed_ms, config)
+    return chunk, aborted
 
 
 async def close_async_stream(stream: object) -> None:
@@ -274,13 +285,10 @@ async def close_async_stream(stream: object) -> None:
             await res
 
 
-def build_turn_request(
-    frame: CapturedFrame,
-    pending_text: str,
-    stamp: str,
-    history: Any,
-) -> tuple[str | None, int, list[dict[str, Any]]]:
-    """Compact history for the incoming frame and render OpenAI messages."""
+def compact_turn_history(
+    frame: CapturedFrame, pending_text: str, stamp: str, history: Any
+) -> tuple[str | None, int]:
+    """Compact conversation history for the incoming frame; return `(image_path, collapsed)`."""
     img = frame.path if frame.changed else None
     collapsed = int(
         history.maybe_compact(
@@ -290,10 +298,31 @@ def build_turn_request(
             pending_image_tokens=frame.image_tokens,
         )
     )
+    return img, collapsed
+
+
+def render_turn_messages(
+    img: str | None, media_url: str | None, pending_text: str, stamp: str, history: Any
+) -> list[dict[str, Any]]:
+    """Render OpenAI chat messages using `media_url` when pre-encoded, else raw `img` path."""
+    wire_img = media_url if (img is not None and media_url) else img
     msgs: list[dict[str, Any]] = history.build_messages(
-        pending_image=img, pending_text=pending_text, pending_stamp=stamp
+        pending_image=wire_img, pending_text=pending_text, pending_stamp=stamp
     )
-    return img, collapsed, msgs
+    return msgs
+
+
+def build_turn_request(
+    frame: CapturedFrame,
+    pending_text: str,
+    stamp: str,
+    history: Any,
+    *,
+    media_url: str | None = None,
+) -> tuple[str | None, int, list[dict[str, Any]]]:
+    """Compact history for the incoming frame and render OpenAI messages."""
+    img, collapsed = compact_turn_history(frame, pending_text, stamp, history)
+    return img, collapsed, render_turn_messages(img, media_url, pending_text, stamp, history)
 
 
 def finish_turn_metrics(

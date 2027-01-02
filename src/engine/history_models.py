@@ -13,7 +13,7 @@ from engine.reasoning import estimate_tokens
 type ImageTier = Literal["full", "thumb", "collapsed"]
 
 COLLAPSED_PLACEHOLDER = "This screenshot has been collapsed."
-SCREEN_UNCHANGED_MARKER = "Screen unchanged since last frame."
+SCREEN_UNCHANGED_MARKER = "screen=unchanged"
 _PASSIVE_VERBS = ("«noop!", "«done!", "«answer!", "«fail!")
 DEFAULT_THUMB_TOKENS = 144  # 512x288 (16x9) Qwen4 ViT token footprint
 COLLAPSED_TOKENS = 12
@@ -56,14 +56,14 @@ class HistoryBudget:
     keep_full_reasoning_turns: int = 2
     target_low_tokens: int = 2400
     max_archive_text_tokens: int = 2200
-    idle_compact_images: int = 7
+    idle_compact_images: int = 3
     hot_tail_rebake_tokens: int = 4500
     max_ledger_tokens: int = 1800
     max_baked_memory_tokens: int = 10000
-    rebake_min_turns: int = 15
+    rebake_min_turns: int = 25
     rebake_min_tokens: int = 3500
-    rebake_min_tasks: int = 2
-    hard_rebake_turns: int = 30
+    rebake_min_tasks: int = 3
+    hard_rebake_turns: int = 50
     hard_rebake_tokens: int = 12000
     emergency_context_ratio: float = 0.70
 
@@ -78,13 +78,13 @@ class HistoryBudget:
             baked = 18000 if max_context >= 49152 else 10000
             return cls(
                 max_context=max_context,
-                max_live_images=10,
-                keep_recent_images=2,
-                max_thumb_images=12,
+                max_live_images=24,
+                keep_recent_images=1,
+                max_thumb_images=2,
                 keep_full_reasoning_turns=2,
                 target_low_tokens=5000,
                 max_archive_text_tokens=6000,
-                idle_compact_images=7,
+                idle_compact_images=3,
                 hot_tail_rebake_tokens=4500,
                 max_baked_memory_tokens=baked,
             )
@@ -92,12 +92,12 @@ class HistoryBudget:
             return cls(
                 max_context=max_context,
                 max_live_images=10,
-                keep_recent_images=2,
+                keep_recent_images=1,
                 max_thumb_images=8,
                 keep_full_reasoning_turns=2,
                 target_low_tokens=3500,
                 max_archive_text_tokens=4500,
-                idle_compact_images=7,
+                idle_compact_images=3,
                 hot_tail_rebake_tokens=3500,
                 max_baked_memory_tokens=6000,
             )
@@ -107,7 +107,7 @@ class HistoryBudget:
             keep_recent_images=1,
             max_thumb_images=4,
             keep_full_reasoning_turns=2,
-            idle_compact_images=4,
+            idle_compact_images=2,
             target_low_tokens=2400,
             max_archive_text_tokens=3000,
             hot_tail_rebake_tokens=2500,

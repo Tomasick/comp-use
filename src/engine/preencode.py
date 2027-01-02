@@ -7,9 +7,10 @@ import contextlib
 from dataclasses import dataclass
 from typing import Any
 
-from adapters.basalt_proto import PreencodedMedia
+from adapters.basalt_proto import BasaltError, PreencodedMedia
 from adapters.desktop.types import CapturedFrame
-from core.types import HarnessConfig, RilEvent
+from core.trace import TurnTrace
+from core.types import HarnessConfig, RilEvent, RilStep
 from engine.history import ConversationHistory
 from engine.input_guard import BridgeInputGuard
 from engine.memory_rebake import IdleMemoryManager
@@ -30,7 +31,8 @@ def build_session_helpers(
     """Construct the session's idle memory, voice primer, and frame pre-encoder helpers."""
     idle = IdleMemoryManager(history, inference, config, on_event=on_event)
     primer = VoiceScreenPrimer(
-        PrimeDeps(history, inference, desktop, guard, config), on_event=on_event
+        PrimeDeps(history, inference, desktop, guard, config, wait_warmup=idle.wait_level2_warmup),
+        on_event=on_event,
     )
     return idle, primer, FramePreencoder(inference, enabled=config.preencode)
 
@@ -45,6 +47,7 @@ class SettleRequest:
     last_sent_pointer: tuple[int, int] | None
     current_pointer: tuple[int, int] | None
     on_frame_ready: Any = None
+    last_step: RilStep | None = None
 
 
 async def settle_next_frame(
@@ -56,7 +59,9 @@ async def settle_next_frame(
     clock_ms: Any,
 ) -> CapturedFrame | None:
     """Plan and run post-action settle polling with optional speculative pre-encoding."""
-    plan = adjust_plan_for_elapsed(pacer.plan_settle(req.last_ev, req.reply), req.spent_ms)
+    plan = adjust_plan_for_elapsed(
+        pacer.plan_settle(req.last_ev, req.reply, last_step=req.last_step), req.spent_ms
+    )
     flt = ChangeFilter(
         config.min_frame_diff_pct, req.last_sent_pointer, config.focus_radius, req.on_frame_ready
     )
@@ -119,5 +124,21 @@ class FramePreencoder:
         self._task = self._path = None
         try:
             return await asyncio.wait_for(asyncio.shield(task), timeout=timeout_s)
+        except BasaltError:
+            raise
         except (asyncio.CancelledError, TimeoutError, Exception):
             return None
+
+    async def await_for_turn(
+        self, path: str | None, trace: TurnTrace, *, timeout_s: float = 0.5
+    ) -> str | None:
+        """Await a matching pre-encode inside a `preencode_wait` trace span; return `media://`."""
+        if self._task is None or not path or path != self._path:
+            self.cancel_now()
+            return None
+        with trace.span("preencode_wait"):
+            res = await self.await_if_matching(path, timeout_s=timeout_s)
+        if res is None or not res.media_handle:
+            return None
+        handle = res.media_handle
+        return handle if handle.startswith("media://") else f"media://{handle}"

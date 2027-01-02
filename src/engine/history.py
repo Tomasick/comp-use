@@ -137,10 +137,13 @@ class ConversationHistory:
         turns, text_tok, _ = self.distill_backlog_stats()
         return turns >= self.budget.hard_rebake_turns or text_tok >= self.budget.hard_rebake_tokens
 
+    def _non_image_tokens(self) -> int:
+        return max(0, self._current_tokens() - self._live_image_tokens())
+
     def needs_emergency_rebake(self) -> bool:
-        """Return True when active context reaches the emergency ratio (default ~70%)."""
+        """Return True when non-image text reaches the emergency ratio (default ~70%)."""
         limit = int(self.budget.max_context * self.budget.emergency_context_ratio)
-        return self._current_tokens() >= limit
+        return self._non_image_tokens() >= limit
 
     def collect_distill_records(
         self, keep_recent_turns: int = 0

@@ -147,7 +147,7 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "done")
         self.assertEqual(desktop.executed, [RilEvent("done", ("recovered",))])
         second_user = inference.calls[1][-1]["content"]
-        self.assertIn("Error in your last action:", str(second_user))
+        self.assertIn("err=", str(second_user))
 
     async def test_interrupt_stops_stream_and_releases_inputs(self) -> None:
         desktop = FakeDesktop()
@@ -206,7 +206,7 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         assert result.turns[0].error is not None
         self.assertIn("out of screen bounds", result.turns[0].error)
         second_user = inference.calls[1][-1]["content"]
-        self.assertIn("Error in your last action:", str(second_user))
+        self.assertIn("err=", str(second_user))
         self.assertIn("out of screen bounds", str(second_user))
 
     async def test_effort_and_temperature_propagate_to_basalt_options(self) -> None:
@@ -274,7 +274,7 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         session = AgentSession(desktop, inference, config=HarnessConfig(settle_ms=0))
         res = await session.run_task("Open menu and click")
         self.assertEqual(res.status, "done")
-        self.assertIn("The pointer is at 640,360 (0..1000).", res.records[0].stamp)
+        self.assertIn("ptr=640,360", res.records[0].stamp)
         self.assertTrue(all("ZOOMED VIEW" not in rec.stamp for rec in res.records))
 
     async def test_inject_speech_folds_into_active_turn_and_done_preserves_queue(self) -> None:

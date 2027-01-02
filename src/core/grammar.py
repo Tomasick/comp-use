@@ -5,10 +5,8 @@ from __future__ import annotations
 PLAIN_CHAR_CLASS = r'[^"\\«»\x00-\x1f]'
 ESCAPE_RULE = r'"\\" (["\\/ntr] | "u" [0-9a-fA-F]{4})'
 
-RIL_GBNF = (
+_SHARED_RULES = (
     r"""
-root ::= "«" (action note? | end | "answer!" string) "»"
-action ::= click | place | area | scroll | press | keyup | button | typed | "noop!"
 click ::= ("click!" | "right!") (xy held?)?
 place ::= ("middle!" | "double!" | "triple!" | "move!") xy held?
 area ::= "drag!" xy "," xy held?
@@ -30,7 +28,29 @@ rest ::= PLAIN* (ESCAPE PLAIN*)* "\""
     .replace("ESCAPE", ESCAPE_RULE)
 )
 
+RIL_GBNF = (
+    'root ::= "«" (action note? | end | "answer!" string) "»"\n'
+    'action ::= click | place | area | scroll | press | keyup | button | typed | "noop!"\n'
+    + _SHARED_RULES
+)
 
-def build_grammar(*, enabled: bool = True) -> str | None:
+
+def _build_chain_grammar(max_chain_steps: int) -> str:
+    follow_tails = "".join(' (">" follow-action)?' for _ in range(max_chain_steps - 1))
+    header = (
+        'root ::= "«" (chain note? | "noop!" note? | end | "answer!" string) "»"\n'
+        f"chain ::= lead-action{follow_tails}\n"
+        "lead-action ::= click | place | area | scroll | press | keyup | button | typed\n"
+        "follow-action ::= scroll-rel | press | keyup | typed\n"
+        'scroll-rel ::= "scroll!" "-"? [0-9]{1,2} held?\n'
+    )
+    return header + _SHARED_RULES
+
+
+def build_grammar(*, enabled: bool = True, max_chain_steps: int = 1) -> str | None:
     """Return the Basalt GBNF grammar when enabled, or `None` for unconstrained runs."""
-    return RIL_GBNF if enabled else None
+    if not enabled:
+        return None
+    if max_chain_steps <= 1:
+        return RIL_GBNF
+    return _build_chain_grammar(max_chain_steps)

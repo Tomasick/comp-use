@@ -89,6 +89,7 @@ def summarize_turn(tr: TurnTrace) -> dict[str, Any]:
         _delta_ms(m, "turn_start", "exec_done" if "exec_done" in m else "cli_stream_done") or 0.0
     )
     cap_ms, pack_ms = _span_ms(tr, "cap_total"), _span_ms(tr, "req_json_pack")
+    preenc_ms = _span_ms(tr, "preencode_wait")
     srv_vis_prep_ms = _span_ms(tr, "srv_vis_prep") or _span_ms(tr, "cli_http_write")
     exec_map_ms, exec_input_ms = _span_ms(tr, "exec_coord_map"), _span_ms(tr, "exec_os_input")
     ttft_post200 = _delta_ms(m, "cli_sent", "cli_tok0") or 0.0
@@ -99,20 +100,13 @@ def summarize_turn(tr: TurnTrace) -> dict[str, Any]:
     ril_start = "cli_content0" if "cli_content0" in m else "cli_tok0"
     ril_end = "action_parsed" if "action_parsed" in m else "cli_stream_done"
     ril_ms = max(0.0, _delta_ms(m, ril_start, ril_end) or 0.0)
-    accounted = (
-        cap_ms
-        + pack_ms
-        + pre_vis_srv_ms
-        + prefill_ms
-        + think_ms
-        + ril_ms
-        + exec_map_ms
-        + exec_input_ms
-    )
+    accounted = cap_ms + preenc_ms + pack_ms + pre_vis_srv_ms + prefill_ms
+    accounted += think_ms + ril_ms + exec_map_ms + exec_input_ms
     meta_ms = _span_ms(tr, "cap_meta") or _span_ms(tr, "cap_hypr_meta")
     return {
         "ttfa_ms": round(ttfa_ms, 2),
         "cap_ms": cap_ms,
+        "preenc_ms": preenc_ms,
         "grab_ms": _span_ms(tr, "cap_grab"),
         "bmp_ms": _span_ms(tr, "img_transform_encode"),
         "meta_ms": meta_ms,
@@ -159,10 +153,14 @@ def format_live_trace(tr: TurnTrace, summary: dict[str, Any]) -> str:
         f"cap={summary['cap_ms']:.1f}"
         f"(grab={summary['grab_ms']:.1f},bmp={summary['bmp_ms']:.1f},meta={summary['meta_ms']:.1f})"
     )
+    pre_part = f" pre={summary['preenc_ms']:.1f}" if summary.get("preenc_ms", 0.0) > 0 else ""
     gen_parts: list[str] = []
     if summary["think_ms"] > 0:
         rtok = meta.get("reasoning_tokens")
-        rtag = f"({rtok}t)" if rtok is not None else ""
+        wrapped = ",CAP!" if meta.get("thinking_wrapped") else ""
+        rtag = (
+            f"({rtok}t{wrapped})" if rtok is not None else (f"({wrapped[1:]})" if wrapped else "")
+        )
         gen_parts.append(f"think={summary['think_ms']:.1f}{rtag}")
     draft_tag = ""
     if meta.get("draft_n") is not None and meta.get("draft_n_accepted") is not None:
@@ -171,7 +169,7 @@ def format_live_trace(tr: TurnTrace, summary: dict[str, Any]) -> str:
     exec_tot = summary["exec_map_ms"] + summary["exec_input_ms"]
     tail = " ".join(_fmt_tail_part(meta, summary))
     return (
-        f"[{tr.turn_id}] TTFA={summary['ttfa_ms']:.1f}ms | {cap_part} "
+        f"[{tr.turn_id}] TTFA={summary['ttfa_ms']:.1f}ms | {cap_part}{pre_part} "
         f"pack={summary['pack_ms']:.1f} | vis+srv={summary['pre_vis_srv_ms']:.1f} "
         f"{_fmt_prefill_part(meta, summary)} {' '.join(gen_parts)} | "
         f"exec={exec_tot:.1f} | {tail} | gap={summary['unaccounted_ms']:.1f}ms"

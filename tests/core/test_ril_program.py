@@ -57,6 +57,17 @@ class RilProgramTest(unittest.TestCase):
             extract_program(r'«done!"say \"hi\""»', finished=False, strict_grammar=True),
             (r'«done!"say \"hi\""»', True),
         )
+        chain = '«key!ctrl,t>type!"youtube.com">key!return;note!"ok"»trailing'
+        emitted = ""
+        for end in range(1, len(chain) + 1):
+            cur, closed = extract_program(
+                chain[:end], finished=False, single_event=False, strict_grammar=True
+            )
+            self.assertTrue(cur.startswith(emitted))
+            emitted = cur
+            if closed:
+                break
+        self.assertEqual(emitted, '«key!ctrl,t>type!"youtube.com">key!return;note!"ok"»')
 
     def test_alternative_brackets_and_bare_event(self) -> None:
         self.assertEqual(extract_program("「click!15,25」", finished=True), ("«click!15,25»", True))
