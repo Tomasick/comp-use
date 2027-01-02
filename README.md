@@ -33,13 +33,25 @@ https://github.com/user-attachments/assets/04589fd5-8b6b-410a-ae17-998645166532
 
 This project is built on top of two core ideas/tools:
 
-### [Basalt](https://github.com/jesdga95/basalt)
-Basalt is the local vision-language inference engine that makes running a 35B MoE model (`Qwen4-35B-A3B`) fast and practical on a single 12 GB GPU. Here it runs locally on `http://127.0.0.1:8080` and provides:
-- native HTTP/SSE streaming with OpenAI-compatible API;
-- `media-cache` and prefix KV-caching (`kv: nvfp4`, `prompt-cache-root`, `prompt-cache`), which keeps multi-step agent sessions at ~85% cache hit rate;
-- direct local BMP frame path loading (ring buffer in `/dev/shm/*.bmp` on Linux or temp directory on Windows) and GBNF grammar enforcement for reliable action parsing.
+### [Basalt](https://github.com/jesdga95/basalt) *(Patched — Required)*
+**`comp-use` requires a patched build of Basalt** (`basalt/patches/0001..0007` on top of upstream commit `65ab75e`, MIT License). Stock unpatched Basalt is **not** supported — all stock fallbacks have been removed so the engine runs strictly on the fast-vision path:
+- `--vision resident` + `--vision-max-tokens` (keeps ViT permanently in VRAM with zero expert-cache evictions);
+- raw `CSH2` SHM frames (`capture_format = "cshm"`) + zero-`stbi` fused CUDA preprocess/patchify + `--vision-unsharp`;
+- zero-disk `ENCM` mem-only encoding with `media://` handles (`MediaCache`);
+- mandatory async `POST /v1/vision/encode` pre-encoding (`[basalt].preencode = true`, cutting critical-path `media_ms` to `~0.1 ms`);
+- `--prefill-route-prior`, `--stream-all-min`, and native single-pass `thinking_temperature`;
+- bounded `>` action chains (`[session].max_chain_steps = 4`, `--max-chain-steps`, or `--single-event` to disable) with async Producer/Consumer SSE execution, inter-step focus-gate probing, and automatic chain-abort on unresponsive UI.
 
-Basalt itself and the model weights are **not** bundled here — you install them separately (a template config is in [basalt/basalt_config.json](basalt/basalt_config.json)).
+Basalt itself and the model weights are **not** bundled here. Clone upstream Basalt at `65ab75e`, apply our patches with `./basalt/apply_patches.sh <basalt-dir>`, rebuild, and use the template [basalt/basalt_config.json](basalt/basalt_config.json). Full patch breakdown and re-patching guide: [basalt/PATCHES.md](basalt/PATCHES.md).
+
+## Benchmarks (RTX 5070 12 GB, Qwen4-35B-A3B, 32K ctx)
+
+| Stack | Avg TTFT | Min TTFT | KV-Cache Hit | Vision Path |
+| --- | --- | --- | --- | --- |
+| Stock Basalt baseline *(85-turn demo above)* | `1039 ms` | — | `85.5%` | `BMP` + `vision: dynamic` (disk round-trip) |
+| **Patched Basalt (`basalt/patches/0001..0007`) + `cshm` + chains** | **`250–495 ms`** | **`68–80 ms`** | **`93.0–96.5%`** | `CSH2` + `vision: resident` + `POST /v1/vision/encode` (`~0.1 ms` on critical path) |
+
+*(New 1× real-time demo video coming next; numbers above are from real live voice sessions on the same RTX 5070 12 GB setup.)*
 
 ### [FlashCUA](https://github.com/Pranjal2041/FlashCUA)
 The core computer-use orchestration loop and the compact **RIL** action protocol (`click!`, `type!`, `key!`, `scroll!`, `drag!`, `done!`) are inspired by FlashCUA. This repository is a clean local rebuild adapted specifically for **Basalt + Qwen4** on **Linux (Hyprland / Wayland)** and **Windows 10/11**, with its own modular Python engine, native Rust desktop bridges (`wayland-bridge`, `windows-bridge`, shared `bridge-core`), optional pure-Rust HUD (`comp-use-hud`), and CPU-only voice pipeline.
@@ -64,7 +76,7 @@ Additional third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD
 #### Common (Linux & Windows)
 - **Python 3.12+**
 - **Rust** (`rustup` / `cargo`) — builds `bridge-core`, platform bridge (`wayland-bridge` or `windows-bridge`), `tinyasr-worker`, and `comp-use-hud`.
-- External **[Basalt](https://github.com/jesdga95/basalt)** installation + **Qwen4** `.basalt` weights — works with stock Basalt (`"vision": "dynamic"`) and with our CUA-focused **Basalt fork** (`cua/fast-vision` branch: `--vision resident`, `--vision-max-tokens`, zero-disk `/dev/shm` & `shm://` `ENCM`, fused CUDA preprocess/patchify + `--vision-unsharp`, and async `POST /v1/vision/encode` pre-encoding auto-detected via `[basalt].preencode = true`).
+- **Patched [Basalt](https://github.com/jesdga95/basalt)** (`65ab75e` + [basalt/patches/](basalt/patches/), see [basalt/PATCHES.md](basalt/PATCHES.md)) + **Qwen4** `.basalt` weights — stock unpatched Basalt is **not** supported (`POST /v1/vision/encode`, `CSH2` raw SHM frames, `--vision resident`, `--vision-unsharp`, `--prefill-route-prior`, and native single-pass `thinking_temperature` are required).
 - *(Optional, voice mode)* **TinyASR** weights (`en-ru-uk.tzf`, `silero_vad.onnx`, optional `tinylid.bin`) in `stt/models/tinyasr/`.
 - *(Optional, streaming semantic splitter/goal router)* `model_int8.onnx` + `tokenizer.json` in `stt/models/semantic-router/` (or train locally via `stt/train/train_router.py`; auto-falls back to `committed` mode if absent).
 - *(Optional, legacy STT)* **GigaAM-v4** ONNX weights in `stt/models/gigaam-v4-320ms/` (installed only with `--with-gigaam` / `-WithGigaam`).
@@ -108,9 +120,16 @@ cd comp-use
 
 > **Configuration:** Point `[basalt].dir` / `[basalt].config` (or `[basalt].url`) in [config.toml](config.toml) to your Basalt setup.
 > To keep personal machine paths out of git, put only the keys you want to override into a gitignored `config.local.toml` — it is **deep-merged** on top of `config.toml` automatically by both `./start.sh` and `.\start.ps1` (override with `--config <path>`).
+> Desktop shortcuts live in [keybinds.toml](keybinds.toml) (`[common]` + `[windows]` / `[hyprland]` selected automatically by active OS). Put personal Hyprland binds or overrides into gitignored `keybinds.local.toml` (set any key to `""` to disable an inherited shortcut).
 > On Windows, if `basalt.exe` needs extra DLL directories on `PATH`, add them to `[basalt].extra_path = [...]`.
-> Basalt's MoE expert-cache profile is persisted by default via `"expert-profile-save": "../.cache/qwen4-cua.prof"` in `basalt/basalt_config.json` (the `.cache/` parent directory is auto-created on launch).
-> When using the CUA **Basalt fork** (`cua/fast-vision`), set `"vision": "resident"`, `"vision-max-tokens": 1024` (or `1536` for `1536×864`), and optional `"vision-unsharp": 0.25` in `basalt_config.json` to keep ViT permanently in VRAM without expert-cache evictions.
+> **Patch Basalt first (required):**
+> ```bash
+> git clone https://github.com/jesdga95/basalt.git ./basalt-src
+> git -C ./basalt-src checkout 65ab75e
+> ./basalt/apply_patches.sh ./basalt-src
+> cmake -S ./basalt-src -B ./basalt-src/build -DCMAKE_BUILD_TYPE=Release && cmake --build ./basalt-src/build -j
+> ```
+> Then point `[basalt].dir` / `[basalt].config` in `config.local.toml` (gitignored) to your patched checkout (or keep `basalt/basalt_config.json` with `"vision": "resident"`, `"vision-max-tokens": 1024`, `"vision-unsharp": 0.25`, `"prefill-route-prior": 1.0`, `"expert-profile-save": "../.cache/qwen4-cua.prof"`). See [basalt/PATCHES.md](basalt/PATCHES.md) for patch details and upgrading.
 > For voice mode, place `en-ru-uk.tzf`, `silero_vad.onnx`, and optional `tinylid.bin` in `stt/models/tinyasr/` (configurable via `[stt.tinyasr].model_dir`).
 > If you opt in to the legacy GigaAM-v4 backend (`--with-gigaam` / `-WithGigaam`), set `backend = "gigaam"` under `[stt]` and place weights in `stt/models/gigaam-v4-320ms/`.
 
@@ -142,7 +161,7 @@ cd comp-use
 .\start_hud.ps1                            # run the standalone Windows HUD overlay
 ```
 
-All defaults live in [config.toml](config.toml) (`[app]` incl. `language = "en" | "ru"`, `[platform]` with `backend = "auto" | "hyprland" | "windows"`, `[desktop]` for custom `machine` / `keybinds`, `[basalt]`, `[model]`, `[session]`, `[hud]`, `[stt]` incl. optional `stop_words` / `correction_words`), and any setting can be overridden via CLI flags.
+All defaults live in [config.toml](config.toml) (`[app]` incl. `language = "en" | "ru"`, `[platform]` with `backend = "auto" | "hyprland" | "windows"`, `[desktop]` for custom `machine` / `keybinds_file` / `keybinds`, `[basalt]`, `[model]`, `[session]`, `[hud]`, `[stt]` incl. optional `stop_words` / `correction_words`), and any setting can be overridden via CLI flags.
 
 ### Safety Controls
 
@@ -165,8 +184,8 @@ src/ (4 strictly layered Python modules)
    ├─ adapters (layer 1): async HTTP/SSE Basalt client, desktop IPC, audio (parec/WASAPI), CPU STT
    ├─ engine   (layer 2): AgentSession loop, KV/image-cache history, compaction & rebake
    └─ app      (layer 3): config.toml loader, CLI (run/chat/voice/look), HUD WS server
-   ↕  http://127.0.0.1:8080 (passes local BMP file paths directly)
-Basalt (Qwen4-35B-A3B, 1536×864 = 1296 ViT tokens, NVFP4 KV cache)
+   ↕  http://127.0.0.1:8080 (CSH2 /dev/shm/*.cshm + POST /v1/vision/encode -> media://)
+Patched Basalt (basalt/PATCHES.md · Qwen4-35B-A3B · resident ViT · NVFP4 KV cache)
 ```
 
 - **Native coordinates (`0..1000 × 0..1000`)** on full-bleed `1536×864` frames (`48×27` ViT tokens, exact `16:9`, 0% resampling inside Basalt).

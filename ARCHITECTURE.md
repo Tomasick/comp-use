@@ -46,8 +46,8 @@ flowchart LR
     end
 
     STT["native/tinyasr-worker (CPU TinyASR + VAD; legacy: stt/worker.py)"]
-    SHM[("/dev/shm/comp-use-bridge-<pid>/frame_XX.bmp")]
-    BASALT["Basalt Server 127.0.0.1:8080 (Qwen4, media-cache: true)"]
+    SHM[("/dev/shm/comp-use-bridge-<pid>/frame_XX.cshm")]
+    BASALT["Patched Basalt 127.0.0.1:8080 (basalt/PATCHES.md · resident ViT)"]
 
     CLI --> SE
     VO --> SE
@@ -60,7 +60,7 @@ flowchart LR
     ST <-->|"CPU ONNX (0 VRAM)"| SM
     DE <-->|"Unix socket / TCP NDJSON (<0.1 ms)"| NATIVE
     SC --> BM --> SHM
-    SHM -.->|"image_url: /dev/shm/...bmp"| BASALT
+    SHM -.->|"CSH2 /dev/shm/*.cshm + /v1/vision/encode -> media://"| BASALT
     BA <-->|"HTTP/SSE (x-session-conversations: 1)"| BASALT
     L3 --> L2 --> L1 --> L0
 ```
@@ -111,6 +111,8 @@ flowchart LR
 | `history.py` | `ConversationHistory` (append-only префикс, 3-ступенчатый эпохальный компакт с гистерезисом) |
 | `voice_prime.py` | `VoiceScreenPrimer` — спекулятивный захват и прогрев `media-cache`/KV (`max_tokens=1`) на `VAD speech_start` в idle |
 | `preencode.py` | `FramePreencoder`, `SettleRequest`, `settle_next_frame()`, `build_session_helpers()` — фоновый пре-энкодинг кадров через `POST /v1/vision/encode` |
+| `chain_gate.py` | Межшаговый `focus-gate` (`strict_opener`, `soft_focus`, `direct`) и защита `chain-abort` при отсутствии UI-отклика внутри цепочки `>` |
+| `turn_stream.py` | Producer/Consumer на `asyncio.Queue`: непрерывное чтение SSE до `[DONE]` параллельно с исполнением шагов и ранним фоновым `bg_settle` |
 | `reasoning.py` | `BASALT_WRAP_UP`, `strip_wrap_up()`, Cyrillic-aware `estimate_tokens()`, `compress_reasoning()`, `prepare_turn_reasoning()` (отбрасывает обрезанный по бюджету `BASALT_WRAP_UP` при коммите) |
 | `ports.py` | `DesktopPort`, `InferencePort`, `SessionHooks`, `TurnMetrics`, `TurnArtifactContext`, `TaskAccumulator`, `StreamState` |
 | `input_guard.py` | `BridgeInputGuard` — безопасный `release_all()` при interrupt, `timeout`, `max_turns` |
@@ -119,7 +121,7 @@ flowchart LR
 | `hud_emit.py` | `TurnHudTracker` с нормализацией `LetterboxSpec` в `0..1000` и неблокирующие эмиттеры |
 | `settle.py` | `cancellable_sleep()`, `adjust_plan_for_elapsed()`, `extract_focus_point()`, `cursor_did_move()`, `is_significant_change()`, `wait_for_settled_frame()` (двухрежимный polling: `first_change` с fast-exit по `FAST_EXIT_DIFF_PCT = 0.03`, фильтрация шума по `roi_changed` + `min_frame_diff_pct`, и `stabilize` для `scroll!`/`drag!`) |
 | `pacer.py` | Единый `PacingProfile` + `ActionPacer` (`min_press_gap_ms=90`, анти-дубль `repeat_cooldown_ms=450`, матрица `SettlePlan`: `first_change` для кликов/клавиш/move/type, `stabilize` для `scroll!`/`drag!`) |
-| `memory_rebake.py` | `IdleMemoryManager` — VAD- и task-aware Level-2 warmup (`12 s`), двухветочный Level-3 ребейк (3A idle `60 s` / 3B hard debounce `4 s`, 2 свёрнутых хода хвоста, `DISTILL_MAX_TOKENS = 2048`) и аварийный клапан на 70% окна |
+| `memory_rebake.py` + `memory_rebake_state.py` | `IdleMemoryManager` — VAD- и task-aware Level-2 warmup (`3 s` от `idle_compact_images=3`), кэширование дистиллята при отмене warmup, двухветочный Level-3 ребейк (3A idle `60 s` / 3B hard debounce `4 s`, `hard_rebake_turns=50`, `DISTILL_MAX_TOKENS = 2048`) и аварийный клапан на 70% *не-визуального* окна |
 | `thinking_policy.py` | `DynamicThinkingPolicy`, `ThinkingDecision`, `is_pointer_no_effect()` — подавление `<think>` на повторном прицельном ходе через `logit_bias` на `</think>` без сброса KV-кэша (кап `max_sniper_streak = 2`, сброс на новом вводе или изменении UI) |
 | `turn_prep.py` | `StampState`, `validate_runtime_step()`, `build_turn_stamp()`, `build_history_turn()`, `record_stream_delta()`, `resolve_completion()`, `maybe_abort_loop()` |
 | `turn_trace.py` | `compute_prefix_hash()`, `finalize_turn_trace()`, `finish_turn_artifacts()` |
@@ -128,7 +130,8 @@ flowchart LR
 ### Слой 3 — `src/app/`
 | Файл | Назначение |
 | --- | --- |
-| `config.py` + `config_format.py` | Stdlib-only загрузчик `config.toml` с deep-merge `config.local.toml` (`AppConfig`, `load_app_config()`, `format_shell_config()`, `--show-config`) |
+| `config.py` + `config_format.py` + `config_validate.py` | Stdlib-only загрузчик `config.toml` с deep-merge `config.local.toml`, валидацией enum/границ (вкл. `max_chain_steps = 1..6`) и `--show-config` |
+| `keybinds.py` | Stdlib-only OS-зависимый загрузчик `keybinds.toml` + `keybinds.local.toml` (`[common]` + `[<os_id>]`) для системного промпта |
 | `cli_args.py` | `build_parser()`, `parse_cli_args()` (дефолты из `config.toml` + CLI overrides), `build_harness_config()` |
 | `cli.py` + `cli_voice.py` | Точки входа `run`, `chat`, `voice`, `look`, `trace` (`python -m app`) и сборка голосового раннера |
 | `voice.py` + `voice_goal.py` | `VoiceController` (потоковый `on_stream_chunk`), `VoiceGoalTracker` (жизненный цикл целей через Head 2 с idle-сбросом и эвристическим fallback) |
@@ -148,7 +151,7 @@ flowchart LR
 | `shm.rs` | Хелпер `memfd_create` для `wl_shm` и загрузки XKB keymap |
 | `bmp.rs` | Fixed-point bilinear / 2x2 box-linear ресайз, чистый full-bleed 24-bit BGR BMP, 64-bit FNV-1a hash diff, монотонный `ShmRing` (96 файлов без переиспользования путей) |
 | `capture.rs` | Постоянный `zwlr_screencopy_manager_v1` + `wl_shm`; сигнатура дедупликации `(hash, w, h, cursor_canvas)` гарантирует обновление красного `+` при клике/наведении на статичный UI |
-| `pointer.rs` | Постоянный `zwlr_virtual_pointer_v1` с политиками курсора `direct` (по умолчанию) / `task` / `action` |
+| `pointer.rs` | Постоянный `zwlr_virtual_pointer_v1` с политиками курсора `direct` (по умолчанию) / `task` / `action` и авто-детекцией Pointer Lock (`vp.motion` для относительного вращения камеры в 3D-играх) |
 | `keyboard.rs` | Постоянный `zwp_virtual_keyboard_v1` с **2-групповой XKB-раскладкой (`US` + `RU`)**, `KeyTiming`, `with_held_mods()` для модификаторов мыши и динамическим слотом `evdev 195` |
 | `hud_sync.rs` | RAII-клиент скрытия `comp-use-hud` на время `screencopy` |
 | `failsafe.rs` | Фоновый `evdev` поток **Double-Esc** (`2× KEY_ESC` за `450 мс`, фильтрация виртуальных клавиатур) |
@@ -173,14 +176,17 @@ flowchart LR
 
 ## Ключевые архитектурные решения и инварианты
 
-### 1. Захват экрана без JPEG и base64
-- Basalt в `basalt/serve/engine/vision.py` пропускает несжатый 24-bit BMP (`b"BM"`) без Pillow/перекодировки и на `127.0.0.1` читает локальные пути напрямую.
-- `wayland-bridge` снимает кадр через `wlr-screencopy` в переиспользуемый `wl_shm`-буфер (~15–20 мс на `2560×1440`), сравнивает 64-битный хэш (при неизменном экране возвращает `changed: false` без записи BMP) и пишет готовый чистый BMP в кольцевой буфер `/dev/shm/comp-use-bridge-<pid>/`.
-- **CUA-форк Basalt (`cua/fast-vision`):**
-  - `--vision resident` + `--vision-max-tokens` держат веса ViT (`864 MiB`) и фиксированную рабочую арену постоянно в VRAM до автосайзинга `expert cache` (убирает ежешаговые `cudaDeviceSynchronize()`, выселения слотов и PCIe-перегонку);
+### 1. Захват экрана (`CSH2`, zero-disk `media://`) и патченный Basalt
+- `comp-use` **требует патченный Basalt** (`basalt/patches/0001..0007` поверх `jesdga95/basalt @ 65ab75e`, подробности и инструкция по репатчу — в [basalt/PATCHES.md](basalt/PATCHES.md)). Стоковый Basalt и все fallback-ветки на него удалены.
+- `wayland-bridge` снимает кадр через `wlr-screencopy` в переиспользуемый `wl_shm`-буфер, сравнивает 64-битный хэш (при неизменном экране возвращает `changed: false` без записи кадра) и пишет сырой **40-байтный `CSH2`-кадр** (`/dev/shm/comp-use-bridge-<pid>/frame_XX.cshm`, `capture_format = "cshm"` по умолчанию) с `dst_w`/`dst_h` для GPU-даунскейла без CPU-ресайза.
+- **Обязательные оптимизации патченного Basalt:**
+  - `--vision resident` + `--vision-max-tokens` держат веса ViT и фиксированную рабочую арену постоянно в VRAM до автосайзинга `expert cache` (убирает ежешаговые `cudaDeviceSynchronize()`, выселения слотов и PCIe-перегонку);
   - `ENCM <src> -` + `mmap`/`shm://` + `media://<handle>` убирают дисковый круг `.img`/`.part`/`.sve` и двойной SHA-256 (всё живёт в `MediaCache`);
-  - zero-`stbi` парсер BMP/`CSHM` + fused CUDA-кернел `qwen4_patch_rows_k` (с опциональным `--vision-unsharp`) выполняют BGR→RGB, нормализацию и patchify прямо на GPU через переиспользуемые pinned staging-буферы;
-  - `POST /v1/vision/encode` позволяет `FramePreencoder` запускать ViT асинхронно ещё до `/v1/chat/completions`, сводя `media_ms` на критическом пути до **`0.1 мс`** (на стоковом Basalt клиент автоматически деградирует при `404`/`405`/`501`).
+  - zero-`stbi` парсер BMP/`CSHM`/`CSH2` + fused CUDA-кернел `qwen4_patch_rows_k` (с `--vision-unsharp 0.25`) выполняют BGR→RGB, ресайз, нормализацию и patchify прямо на GPU через переиспользуемые pinned staging-буферы;
+  - `POST /v1/vision/encode` обязателен (`404`/`405`/`501` сразу выбрасывает `BasaltError`): `FramePreencoder` запускает ViT асинхронно ещё до `/v1/chat/completions`, сводя `media_ms` на критическом пути до **`~0.1 мс`**.
+- **Замеры на RTX 5070 12 GB (Qwen4-35B-A3B, 32K ctx):**
+  - стоковый Basalt (`BMP`, `vision: dynamic`, 85 ходов): `avg TTFT = 1039 ms`, `KV-cache hit = 85.5%`;
+  - патченный Basalt (`0001..0007`) + `cshm` + `>`-цепочки: **`avg TTFT = 250–495 ms`** (минимум **`68–80 ms`**), **`KV-cache hit = 93.0–96.5%`**.
 
 ### 2. Нативная шкала Qwen4 `0..1000 × 0..1000` и чистый кадр `1536×864`
 - **Жёсткий инвариант:** все координаты модели (`click!`, `right!`, `drag!`, `scroll!`, а также `pointer` в служебном штампе кадра) передаются строго в **нативной нормализованной шкале Qwen4 `0..1000 × 0..1000`** (`COORD_MAX = 1000`). **Запрещено** просить модель выдавать пиксельные координаты, добавлять чёрные полосы/линейки к кадру или рисовать жёлтые координатные сетки поверх изображения.
@@ -213,9 +219,9 @@ flowchart LR
 ### 5. KV-cache и 3-уровневая память Basalt
 - В `basalt/basalt_config.json` включены `"media-cache": true`, `"prompt-cache-root": 512`, `"prompt-cache": 6`, `"max-context": 32768` (`kv: "nvfp4"`) и `"expert-profile-save": "../.cache/qwen4-cua.prof"` для сохранения и обновления профиля MoE expert-cache между перезапусками (директория `.cache/` создаётся автоматически при автозапуске Basalt).
 - Каждый запрос идёт с `x-session-conversations: 1`, `x-session-id` и стабильным `session_id`; `AgentSession` сохраняет append-only префикс между командами подряд в `chat` / `voice` (без синхронного сброса `<think>` на старте новой задачи).
-- **Level 1 (эпохальная компакция картинок):** каждые `10` живых скринов (`max_live_images=10`) сворачивает старые кадры до `keep_recent_images=2`, оставляет `keep_full_reasoning_turns=2` последних рассуждений и очищает старые `<think>`.
-- **Level 2 (фоновый warmup после 12 с тишины):** `IdleMemoryManager` (`task_tail_warmup_s=12.0`, блокируется на время активного `run_task()` и речи VAD) очищает `<think>` и прогревает `prompt-cache-root` в VRAM.
-- **Level 3 (двухветочный LLM-ребейк, `DISTILL_MAX_TOKENS=2048`):** детерминированный `prefilter_hot_tail()` сохраняет фрагменты `type!"..."`, `No-effect actions:`, `Errors:` и `;note!`, после чего дистиллятор обновляет `<session_memory>`. Branch 3A (мягкий idle `rebake_idle_s=60.0`) чистит хвост до `0` ходов; Branch 3B (жёсткий триггер на `>= 30` ходов / `12K` текстовых токенов, дебаунс `idle_debounce_s=4.0`) оставляет `2` свёрнутых хода хвоста. На `70%` окна срабатывает аварийный клапан `run_emergency_rebake()`.
+- **Level 1 (эпохальная компакция картинок):** на 32K контексте каждые `24` живых скрина (`max_live_images=24`) сворачивает старые кадры до `keep_recent_images=1` и оставляет не больше `max_thumb_images=2` миниатюр, сохраняет `keep_full_reasoning_turns=2` последних рассуждений и очищает старые `<think>`.
+- **Level 2 (фоновый warmup после 3 с тишины):** `IdleMemoryManager` (`task_tail_warmup_s=3.0`, `idle_compact_images=3`, устойчив к кратким VAD-всплескам; `VoiceScreenPrimer` ждёт завершение активного Level-2 warmup) сворачивает скриншоты, очищает `<think>` и прогревает `prompt-cache-root` в VRAM.
+- **Level 3 (двухветочный LLM-ребейк, `DISTILL_MAX_TOKENS=2048`):** детерминированный `prefilter_hot_tail()` сохраняет фрагменты `type!"..."`, `No-effect actions:`, `Errors:` и `;note!`, после чего дистиллятор обновляет `<session_memory>` (готовый патч кэшируется по `history.version` при отмене прогрева). Branch 3A (мягкий idle `rebake_idle_s=60.0`) чистит хвост до `0` ходов; Branch 3B (жёсткий триггер на `>= 50` ходов / `12K` текстовых токенов, дебаунс `idle_debounce_s=4.0`) оставляет `2` свёрнутых хода хвоста. На `70%` *не-визуального* окна срабатывает аварийный клапан `run_emergency_rebake()` со свёрнутым хвостом (`fold_kept=True`).
 - Стрим SSE дочитывается до `[DONE]`, поэтому Basalt завершает запросы чистым `end=stop` и возвращает точные `cached_tokens`.
 - Проверено на живых сессиях по 221 и 389 ходов: **KV-cache hit 85.4–85.8%**, 0 сбросов кэша на границах команд, 0 гонок ребейка, медианный TTFA `1236 мс` (`950 мс` TTFT) на изменённом кадре и `466 мс` на статичном кадре.
 
@@ -230,7 +236,7 @@ flowchart LR
 - **Python Layer 1 (`src/adapters/audio/`):**
   - `base.py` (`AudioSource`), `subprocess_source.py` (`parec` / `ffmpeg`), `windows_wasapi.py` (`sounddevice` + `WasapiSettings(auto_convert=True)`), `factory.py`.
 - **Rust workspace (`native/Cargo.toml`, `default-members = ["bridge-core", "hud-overlay"]`):**
-  - `native/bridge-core/`: общий NDJSON-протокол (`mono_ns()` через `CLOCK_MONOTONIC` / `QueryPerformanceCounter`), `FrameRing` + 24-bit BGR BMP энкодер, `DoubleEscDetector` / `MouseOverrideDetector`, `should_use_clipboard_paste()`;
+  - `native/bridge-core/`: общий NDJSON-протокол (`mono_ns()` через `CLOCK_MONOTONIC` / `QueryPerformanceCounter`), `FrameRing` + 24-bit BGR BMP энкодер, `DoubleEscDetector` / `MouseOverrideDetector`, `should_use_clipboard_paste()`, `pointer_logic` (авто-детекция Pointer Lock и нарезка относительной дельты `split_relative_motion()`);
   - `native/wayland-bridge/`: Linux/Hyprland адаптер;
   - `native/windows-bridge/`: Windows 10/11 адаптер (DPI v2 с `scale = 1.0` и `dpi_scale`, DXGI Desktop Duplication с кэшем статичного кадра и GDI fallback, `SendInput` + `KEYEVENTF_UNICODE`, Win32 Clipboard с `HWND_MESSAGE` и защитой `Win+V`, lock-free `WH_KEYBOARD_LL`/`WH_MOUSE_LL`, `127.0.0.1:0` + auth token + stdin EOF watchdog).
 - **Windows HUD (`native/hud-overlay/src/platform/windows.rs`):** top-down 32-bit DIB (`biHeight = -h`), `UpdateLayeredWindow` (`AC_SRC_ALPHA`), `WDA_EXCLUDEFROMCAPTURE`, `WM_NCHITTEST` click-through, `WM_MOUSEACTIVATE -> MA_NOACTIVATE`, `%APPDATA%\comp-use\hud.json`.

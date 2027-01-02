@@ -14,7 +14,7 @@ Runbook for bringing `comp-use` from a fresh clone to a verified local setup on 
 ## What Is Bundled vs External
 
 - **Bundled:** Python harness (`src/`), Rust desktop bridges (`native/wayland-bridge`, `native/windows-bridge`, shared `native/bridge-core`), native Rust CPU STT worker (`native/tinyasr-worker`), optional Rust HUD (`native/hud-overlay`), legacy CPU STT worker (`stt/worker.py`), and template configs (`config.toml`, `basalt/basalt_config.json`).
-- **External (user-provided):** **Basalt** inference engine + **Qwen4** `.basalt` weights (must be running or reachable via `config.toml` / `config.local.toml`).
+- **External (user-provided, patched required):** **Patched [Basalt](https://github.com/jesdga95/basalt)** (`65ab75e` + `basalt/patches/0001..0007`, applied via `./basalt/apply_patches.sh` — see `basalt/PATCHES.md`) + **Qwen4** `.basalt` weights. Stock unpatched Basalt is **not** supported.
 - **Optional (voice mode):** **TinyASR** weights (`en-ru-uk.tzf`, `silero_vad.onnx`, optional `tinylid.bin`) in `stt/models/tinyasr/`.
 - **Optional (semantic STT router):** `model_int8.onnx` + `tokenizer.json` in `stt/models/semantic-router/`.
 - **Optional (legacy STT):** **GigaAM-v4** ONNX weights in `stt/models/gigaam-v4-320ms/` (installed only with `--with-gigaam` / `-WithGigaam`).
@@ -63,20 +63,28 @@ Run the OS-matching installer from the repository root:
 
 ---
 
-## Step 3 — Configure External Basalt & Qwen4
+## Step 3 — Patch & Configure External Basalt & Qwen4
 
-1. Check whether Basalt is already serving at `http://127.0.0.1:8080/health` and returns `"loaded": true`.
-2. If not running, **ask the user** for the real path to their Basalt directory and Qwen4 `.basalt` weights (never invent paths), then update:
-   - **`config.toml`:**
+1. Check whether patched Basalt is already serving at `http://127.0.0.1:8080/health` and returns `"loaded": true`.
+2. If not built yet, clone upstream Basalt at commit `65ab75e`, apply all 7 CUA patches, and rebuild (details in `basalt/PATCHES.md`):
+   ```bash
+   git clone https://github.com/jesdga95/basalt.git ./basalt-src
+   git -C ./basalt-src checkout 65ab75e
+   ./basalt/apply_patches.sh ./basalt-src
+   cmake -S ./basalt-src -B ./basalt-src/build -DCMAKE_BUILD_TYPE=Release && cmake --build ./basalt-src/build -j
+   ```
+3. **Ask the user** for the real path to their patched Basalt directory and Qwen4 `.basalt` weights (never invent paths), then configure:
+   - **`config.local.toml` (gitignored):**
      - `[basalt].dir` — directory containing `run_basalt.sh` (Linux) or `bin/basalt.exe` (Windows).
      - `[basalt].config` — path to `basalt_config.json` (defaults to `"basalt/basalt_config.json"`).
+     - Keep `[basalt].preencode = true` and `[session].capture_format = "cshm"` (stock Basalt fallbacks are removed).
      - If Basalt runs on another host/port or is managed manually, set `[basalt].url` and `auto_start = false`.
      - **Windows CUDA DLLs:** if `basalt.exe` fails to load CUDA 13 DLLs during auto-start, add those DLL directories to `[basalt].extra_path = [...]`.
    - **`basalt/basalt_config.json`:**
-     - Update `"model"` to the actual `.basalt` weights path.
-     - Preserve these required keys: `"media-cache": true`, `"grammar": true`, `"gbnf-grammar": "on"`, and `"vision": "dynamic"` (stock Basalt) or `"vision": "resident"` + `"vision-max-tokens"` / optional `"vision-unsharp"` (CUA Basalt fork `cua/fast-vision`).
-     - In `config.toml`, keep `[basalt].preencode = true` (auto-falls back cleanly on stock Basalt).
+     - Update `"model"` to the actual `.basalt` weights path (keep local overrides out of git).
+     - Preserve these required keys: `"media-cache": true`, `"grammar": true`, `"gbnf-grammar": "on"`, `"vision": "resident"`, `"vision-max-tokens": 1024` (or `1536` for `1536×864`), `"vision-unsharp": 0.25`, and `"prefill-route-prior": 1.0`.
      - Enabled by default: `"expert-profile-save": "../.cache/qwen4-cua.prof"` persists and updates the MoE expert-cache profile across restarts (`.cache/` is auto-created by the launcher).
+   - **`keybinds.local.toml` (optional, gitignored):** add machine-specific Hyprland binds or override defaults from `keybinds.toml`.
 
 **Completion criterion:** `config.toml` and `basalt/basalt_config.json` reference verified existing paths (or a live `[basalt].url` returning `"loaded": true`).
 

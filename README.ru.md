@@ -29,13 +29,25 @@ KV-cache hit: 84.4% (317,183 / 375,795 токенов)
 
 Проект построен вокруг двух ключевых решений:
 
-### [Basalt](https://github.com/jesdga95/basalt)
-Локальный движок инференса VLM, который позволяет гонять 35B MoE-модель (`Qwen4-35B-A3B`) быстро и комфортно на одной видеокарте с 12 GB VRAM. Здесь он работает локально на `http://127.0.0.1:8080` и даёт:
-- нативный HTTP/SSE-стриминг с OpenAI-совместимым API;
-- `media-cache` и префиксный KV-кэш (`kv: nvfp4`, `prompt-cache-root`, `prompt-cache`), благодаря которому на длинных многошаговых сессиях держится ~85% hit rate;
-- прямую загрузку локальных BMP-кадров (кольцевой буфер в `/dev/shm/*.bmp` на Linux или временная директория на Windows) и GBNF-грамматику для стабильного парсинга действий.
+### [Basalt](https://github.com/jesdga95/basalt) *(патченный — обязательно)*
+**`comp-use` требует патченный [Basalt](https://github.com/jesdga95/basalt)** (`basalt/patches/0001..0007` поверх апстримного коммита `65ab75e`, лицензия MIT). Стоковый Basalt **не поддерживается** — все fallback-ветки убраны, чтобы весь путь работал на максимальной скорости:
+- `--vision resident` + `--vision-max-tokens` (ViT постоянно в VRAM без выселения слотов MoE-экспертов);
+- сырые `CSH2` SHM-кадры (`capture_format = "cshm"`) + zero-`stbi` fused CUDA-препроцессинг/patchify + `--vision-unsharp`;
+- zero-disk `ENCM` mem-only в `MediaCache` с `media://`-хэндлами;
+- обязательный асинхронный пре-энкодинг `POST /v1/vision/encode` (`[basalt].preencode = true`, `media_ms ~0.1 мс` на критическом пути);
+- `--prefill-route-prior`, `--stream-all-min` и нативный single-pass `thinking_temperature`;
+- ограниченные цепочки действий `>` (`[session].max_chain_steps = 4`, `--max-chain-steps` или `--single-event`).
 
-Сам Basalt и веса модели **не** входят в репозиторий — они ставятся отдельно (шаблон конфига лежит в [basalt/basalt_config.json](basalt/basalt_config.json)).
+Сам Basalt и веса модели **не** входят в репозиторий. Склонируй апстрим на `65ab75e`, накати патчи через `./basalt/apply_patches.sh <basalt-dir>`, собери и используй [basalt/basalt_config.json](basalt/basalt_config.json). Подробное описание всех патчей и инструкция по репатчу обновлений: [basalt/PATCHES.md](basalt/PATCHES.md).
+
+## Замеры (RTX 5070 12 GB, Qwen4-35B-A3B, 32K ctx)
+
+| Конфигурация | Avg TTFT | Min TTFT | KV-Cache Hit | Vision-путь |
+| --- | --- | --- | --- | --- |
+| Стоковый Basalt *(демо выше, 85 ходов)* | `1039 ms` | — | `85.5%` | `BMP` + `vision: dynamic` (через диск) |
+| **Патченный Basalt (`0001..0007`) + `cshm` + chains** | **`250–495 ms`** | **`68–80 ms`** | **`93.0–96.5%`** | `CSH2` + `vision: resident` + `POST /v1/vision/encode` (`~0.1 мс` на критическом пути) |
+
+*(Новое демо-видео 1× real-time запишем отдельно; замеры выше сняты на реальных голосовых сессиях на той же RTX 5070 12 GB.)*
 
 ### [FlashCUA](https://github.com/Pranjal2041/FlashCUA)
 Архитектурная база цикла оркестрации и компактного протокола действий **RIL** (`click!`, `type!`, `key!`, `scroll!`, `drag!`, `done!`) взята из FlashCUA. Этот репозиторий — чистая локальная переработка под **Basalt + Qwen4** для **Linux (Hyprland / Wayland)** и **Windows 10/11**, со своим модульным Python-движком, нативными Rust-мостами (`wayland-bridge`, `windows-bridge`, общий `bridge-core`), опциональным Rust HUD (`comp-use-hud`) и CPU-пайплайном для голоса.
@@ -60,7 +72,7 @@ KV-cache hit: 84.4% (317,183 / 375,795 токенов)
 #### Общие (Linux и Windows)
 - **Python 3.12+**
 - **Rust** (`rustup` / `cargo`) — для сборки `bridge-core`, платформенного моста (`wayland-bridge` или `windows-bridge`), `tinyasr-worker` и `comp-use-hud`.
-- Внешний **[Basalt](https://github.com/jesdga95/basalt)** + веса **Qwen4** (`.basalt`) — работает как со стоковым Basalt (`"vision": "dynamic"`), так и с нашим CUA-**форком Basalt** (ветка `cua/fast-vision`: `--vision resident`, `--vision-max-tokens`, zero-disk `/dev/shm` и `shm://` через `ENCM`, fused CUDA-препроцессинг/patchify + `--vision-unsharp`, и асинхронный пре-энкодинг `POST /v1/vision/encode` с авто-детектом через `[basalt].preencode = true`).
+- **Патченный [Basalt](https://github.com/jesdga95/basalt)** (`65ab75e` + [basalt/patches/](basalt/patches/), см. [basalt/PATCHES.md](basalt/PATCHES.md)) + веса **Qwen4** (`.basalt`) — стоковый Basalt **не поддерживается** (требуются `POST /v1/vision/encode`, `CSH2`, `--vision resident`, `--vision-unsharp`, `--prefill-route-prior` и нативный single-pass `thinking_temperature`).
 - *(Опционально, голосовой режим)* веса **TinyASR** (`en-ru-uk.tzf`, `silero_vad.onnx`, опционально `tinylid.bin`) в `stt/models/tinyasr/`.
 - *(Опционально, потоковая семантическая нарезка и роутинг целей)* `model_int8.onnx` + `tokenizer.json` в `stt/models/semantic-router/` (или обучение локально через `stt/train/train_router.py`; без весов автоматически откатывается в `committed`).
 - *(Опционально, легаси STT)* ONNX-веса **GigaAM-v4** в `stt/models/gigaam-v4-320ms/` (ставится только с `--with-gigaam` / `-WithGigaam`).
@@ -103,8 +115,15 @@ cd comp-use
 > **Настройка:** укажи пути `[basalt].dir` / `[basalt].config` (или `[basalt].url`) в [config.toml](config.toml).
 > Чтобы не тащить локальные пути в git, вынеси только нужные переопределения в `config.local.toml` (он в `.gitignore`) — `./start.sh` и `.\start.ps1` делают **deep-merge** поверх `config.toml` автоматически (переопределяется через `--config <path>`).
 > На Windows при необходимости укажи директории с CUDA 13 DLL в `[basalt].extra_path = [...]`.
-> Профиль MoE expert-cache по умолчанию сохраняется между перезапусками Basalt через `"expert-profile-save": "../.cache/qwen4-cua.prof"` в `basalt/basalt_config.json` (папка `.cache/` создаётся автоматически при запуске).
-> При использовании CUA-**форка Basalt** (`cua/fast-vision`) укажи в `basalt_config.json` `"vision": "resident"`, `"vision-max-tokens": 1024` (или `1536` для `1536×864`) и опционально `"vision-unsharp": 0.25`, чтобы держать ViT постоянно в VRAM без выселения слотов экспертов.
+> Хоткеи вынесены в [keybinds.toml](keybinds.toml) (`[common]` + `[windows]` / `[hyprland]` подбираются по ОС), личные бинды Hyprland кладутся в gitignored `keybinds.local.toml`.
+> **Сначала пропатчи Basalt (обязательно):**
+> ```bash
+> git clone https://github.com/jesdga95/basalt.git ./basalt-src
+> git -C ./basalt-src checkout 65ab75e
+> ./basalt/apply_patches.sh ./basalt-src
+> cmake -S ./basalt-src -B ./basalt-src/build -DCMAKE_BUILD_TYPE=Release && cmake --build ./basalt-src/build -j
+> ```
+> Укажи путь к патченному Basalt в `config.local.toml` (`[basalt].dir` / `[basalt].config`) и используй шаблон [basalt/basalt_config.json](basalt/basalt_config.json) (`"vision": "resident"`, `"vision-max-tokens": 1024`, `"vision-unsharp": 0.25`, `"prefill-route-prior": 1.0`, `"expert-profile-save": "../.cache/qwen4-cua.prof"`). Подробности и репатч обновлений — в [basalt/PATCHES.md](basalt/PATCHES.md).
 > Для голосового режима положи `en-ru-uk.tzf`, `silero_vad.onnx` и опционально `tinylid.bin` в `stt/models/tinyasr/` (меняется через `[stt.tinyasr].model_dir`).
 > Если включаешь легаси-бэкенд GigaAM-v4 (`--with-gigaam` / `-WithGigaam`), выставь `backend = "gigaam"` в `[stt]` и положи веса в `stt/models/gigaam-v4-320ms/`.
 
@@ -136,7 +155,7 @@ cd comp-use
 .\start_hud.ps1                            # отдельный запуск Windows HUD
 ```
 
-Все настройки по умолчанию собраны в [config.toml](config.toml) (`[app]` вкл. `language = "en" | "ru"`, `[platform]` с `backend = "auto" | "hyprland" | "windows"`, `[desktop]` для описания `machine` / `keybinds`, `[basalt]`, `[model]`, `[session]`, `[hud]`, `[stt]` вкл. опциональные `stop_words` / `correction_words`), любую опцию можно переопределить через флаги CLI.
+Все настройки по умолчанию собраны в [config.toml](config.toml) (`[app]` вкл. `language = "en" | "ru"`, `[platform]` с `backend = "auto" | "hyprland" | "windows"`, `[desktop]` для `machine` / `keybinds_file` / `keybinds`, `[basalt]`, `[model]`, `[session]` вкл. `capture_format = "cshm"` и `max_chain_steps = 4`, `[hud]`, `[stt]` вкл. опциональные `stop_words` / `correction_words`), любую опцию можно переопределить через флаги CLI.
 
 ### Управление и безопасность
 
@@ -159,8 +178,8 @@ src/ (4 строго разделённых слоя на Python)
    ├─ adapters (слой 1): async HTTP/SSE клиент Basalt, desktop IPC, аудио (parec/WASAPI), CPU STT
    ├─ engine   (слой 2): цикл AgentSession, история KV/image-кэша, компакция и ребейк
    └─ app      (слой 3): загрузчик config.toml, CLI (run/chat/voice/look), WS-сервер HUD
-   ↕  http://127.0.0.1:8080 (передаёт пути к локальным BMP-файлам напрямую)
-Basalt (Qwen4-35B-A3B, 1536×864 = 1296 ViT-токенов, NVFP4 KV-кэш)
+   ↕  http://127.0.0.1:8080 (CSH2 /dev/shm/*.cshm + POST /v1/vision/encode -> media://)
+Патченный Basalt (basalt/PATCHES.md · Qwen4-35B-A3B · resident ViT · NVFP4 KV-кэш)
 ```
 
 - **Нативные координаты (`0..1000 × 0..1000`)** на полном кадре `1536×864` (`48×27` ViT-токенов, точные `16:9`, 0% ресемплинга в Basalt).

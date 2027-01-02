@@ -13,10 +13,11 @@ This project (`comp-use`) is licensed under the **MIT License** (see [LICENSE](L
   - `PEAR` (https://github.com/mit-han-lab/pear) — see upstream `pear_run/pear/LICENSE` and `pear_run/pear/NOTICE`
   - `Earlybird` / `Moonshine` (https://github.com/sahilmahendrakar/earlybird) — MIT License
 
-### Basalt
+### Basalt (Patched via `basalt/patches/`)
 - **Source:** https://github.com/jesdga95/basalt (https://basaltllm.com)
+- **Base commit:** `65ab75e`
 - **License:** MIT License, Copyright (c) 2026 Jesús Gulfo
-- **Role:** External local VLM inference server queried over HTTP/SSE (`127.0.0.1:8080`). Only the minimal template configuration `basalt/basalt_config.json` is included here.
+- **Role:** Required external local VLM inference server queried over HTTP/SSE (`127.0.0.1:8080`). `comp-use` requires a **patched build** of Basalt produced by `./basalt/apply_patches.sh` (see [basalt/PATCHES.md](basalt/PATCHES.md) for the 7 patches and upgrade instructions). Upstream source trees and model weights are not bundled; only `basalt/basalt_config.json`, `basalt/patches/`, `basalt/apply_patches.sh`, and `basalt/PATCHES.md` are included here.
 
 ### TinyASR
 - **Source:** https://github.com/dkaraush/tinyasr
@@ -35,6 +36,10 @@ This project (`comp-use`) is licensed under the **MIT License** (see [LICENSE](L
 - **Source:** https://github.com/snakers4/silero-vad
 - **License:** MIT License
 - **Role:** Optional CPU-only voice activity detection used by `stt/worker.py`.
+
+### Optional CPU-Only TTS Backends
+- **omnivoice.cpp / OmniVoice-GGUF** (https://github.com/ServeurpersoCom/omnivoice.cpp, https://huggingface.co/Serveurperso/OmniVoice-GGUF) — optional CPU-only voice cloning via `libomnivoice.so` (`./install.sh --with-tts`). Weights are downloaded separately.
+- **Supertonic 3 ONNX** — optional CPU-only multilingual TTS backend (`0 MB` VRAM). Weights and voice style JSON files are provided separately by the user.
 
 ### Qwen4 Model Weights
 - **Role:** External vision-language model weights loaded by Basalt. Users download the weights separately and must comply with the model's own license.
