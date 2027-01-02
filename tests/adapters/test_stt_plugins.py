@@ -220,9 +220,14 @@ class VoiceParallelDispatchTest(unittest.IsolatedAsyncioTestCase):
                 return ""
 
             async def run_task(
-                self, task: str, *, timeout_s: float = 300.0, max_turns: int = 100
+                self,
+                task: str,
+                *,
+                timeout_s: float = 300.0,
+                max_turns: int = 100,
+                goal_anchor: str | None = None,
             ) -> SessionResult:
-                del timeout_s, max_turns
+                del timeout_s, max_turns, goal_anchor
                 self.tasks.append(task)
                 started.set()
                 await gate.wait()

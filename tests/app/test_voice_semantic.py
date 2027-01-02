@@ -32,6 +32,7 @@ class _FakeRoutePredictor:
 class _FakeSession:
     def __init__(self) -> None:
         self.started: list[str] = []
+        self.anchors: list[str | None] = []
         self.injected: list[str] = []
         self.interrupted: list[str] = []
         self.queued: list[str] = []
@@ -55,9 +56,15 @@ class _FakeSession:
         return text
 
     async def run_task(
-        self, task: str, *, timeout_s: float = 300.0, max_turns: int = 100
+        self,
+        task: str,
+        *,
+        timeout_s: float = 300.0,
+        max_turns: int = 100,
+        goal_anchor: str | None = None,
     ) -> SessionResult:
         self.started.append(task)
+        self.anchors.append(goal_anchor)
         await self.gate.wait()
         return SessionResult(status="done", text="ok", turns=())
 
@@ -84,6 +91,7 @@ class VoiceSemanticRoutingTests(unittest.IsolatedAsyncioTestCase):
             await ctrl.wait_idle()
             self.assertEqual(pred.calls[1][0], "DONE")
             self.assertEqual(goals[1], ("Открой подписки", "CONTINUE_GOAL"))
+            self.assertIn("Зайди на YouTube", fake.anchors[1] or "")
 
             # Noise drops silently
             pred.decision = "NOISE"
@@ -127,6 +135,25 @@ class VoiceSemanticRoutingTests(unittest.IsolatedAsyncioTestCase):
         tracker.route_chunk("Открой телеграм", active=False, awaiting_answer=False)
         self.assertEqual(tracker.status, "NONE")
         self.assertEqual(tracker.goal_text, "")
+
+    async def test_root_goal_survives_many_followups_and_skips_trivial_acks(self) -> None:
+        tracker = VoiceGoalTracker(None, idle_reset_s=300.0)
+        tracker.on_goal_dispatched("Найди хороший сервис для работы", "NEW_GOAL")
+        for ack in ("Да.", "Угу", "Ок", "Всё.", "Да да"):
+            tracker.on_goal_dispatched(ack, "CONTINUE_GOAL")
+        self.assertEqual(tracker.root_goal, "Найди хороший сервис для работы")
+        self.assertEqual(tracker.goal_text, "Найди хороший сервис для работы")
+        tracker.on_goal_dispatched("Посмотри на форуме", "CONTINUE_GOAL")
+        tracker.on_goal_dispatched("Нужна бесплатная версия", "CONTINUE_GOAL")
+        tracker.on_goal_dispatched("С поддержкой Linux", "CONTINUE_GOAL")
+        self.assertEqual(tracker.root_goal, "Найди хороший сервис для работы")
+        self.assertTrue(tracker.goal_text.startswith("Найди хороший сервис для работы | "))
+        self.assertIn("С поддержкой Linux", tracker.goal_text)
+        self.assertNotIn("Посмотри на форуме", tracker.goal_text)
+        tracker.on_goal_finished("done", "длинный ответ агента")
+        self.assertNotIn("->", tracker.goal_text)
+        tracker.on_goal_finished("answer", "уточняющий вопрос")
+        self.assertIn("-> уточняющий вопрос", tracker.goal_text)
 
     async def test_same_utterance_clamps_new_goal_to_continue(self) -> None:
         pred = _FakeRoutePredictor("NEW_GOAL")

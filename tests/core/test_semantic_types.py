@@ -10,6 +10,7 @@ from core.semantic_types import (
     RouteResult,
     SplitResult,
     format_route_input,
+    format_route_pair,
     format_split_input,
     normalize_split_words,
 )
@@ -39,6 +40,16 @@ class SemanticTypesTests(unittest.TestCase):
         self.assertEqual(
             format_route_input("ANSWER", "   ", "да"),
             "[ANSWER] [SEP] да",
+        )
+
+    def test_format_route_pair(self) -> None:
+        self.assertEqual(
+            format_route_pair("ACTIVE", "зайди на   YouTube", "открой подписки"),
+            ("[ACTIVE] зайди на YouTube", "открой подписки"),
+        )
+        self.assertEqual(
+            format_route_pair("NONE", "stale goal", "открой телеграм"),
+            ("[NONE]", "открой телеграм"),
         )
 
     def test_result_dataclasses(self) -> None:

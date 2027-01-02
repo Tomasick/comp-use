@@ -57,7 +57,13 @@ class GoalHandle:
             "avg_ttft_ms": avg_ttft,
             "collapsed_images": self.collapsed_images,
             "effort": cfg.effort,
+            "reasoning_budget_tokens": cfg.reasoning_budget_tokens,
             "temperature": cfg.temperature,
+            "thinking_temperature": cfg.thinking_temperature,
+            "thinking_mode": cfg.thinking_mode,
+            "dynamic_thinking": cfg.dynamic_thinking,
+            "max_chain_steps": cfg.effective_max_chain_steps,
+            "canvas": f"{cfg.canvas_w}x{cfg.canvas_h}",
             "started_at": self.started_at,
         }
 

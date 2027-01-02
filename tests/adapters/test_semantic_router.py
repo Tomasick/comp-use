@@ -16,7 +16,7 @@ from adapters.semantic import (
 )
 from adapters.semantic.onnx_predictor import decode_route_logits, decode_split_logits
 from adapters.stt_router import STTRouter
-from core.semantic_types import GoalStatus, RouteResult, SplitResult
+from core.semantic_types import GoalStatus, RouteGateConfig, RouteResult, SplitResult
 
 
 class _FakePredictor:
@@ -83,6 +83,26 @@ class SemanticDecoderTests(unittest.TestCase):
 
         decision_hi, _conf_hi = decode_route_logits([0.0, 0.0, 0.0, 4.0], min_noise_conf=0.55)
         self.assertEqual(decision_hi, "NOISE")
+
+    def test_decode_route_logits_status_mask_and_destructive_gates(self) -> None:
+        gates = RouteGateConfig(
+            noise_min_conf=0.60, correct_min_conf=0.72, new_goal_min_conf=0.68, temperature=1.0
+        )
+        # status=NONE masks out CONTINUE/CORRECT even if their logits dominate.
+        dec_none, _ = decode_route_logits([5.0, 4.0, 1.0, 0.0], status="NONE", gates=gates)
+        self.assertEqual(dec_none, "NEW_GOAL")
+
+        # Weak CORRECT_GOAL (~0.55) with active goal falls back to CONTINUE_GOAL.
+        dec_corr_weak, _ = decode_route_logits([0.5, 1.0, 0.0, -1.0], status="ACTIVE", gates=gates)
+        self.assertEqual(dec_corr_weak, "CONTINUE_GOAL")
+
+        # Strong CORRECT_GOAL (>0.90) is preserved.
+        dec_corr_hi, _ = decode_route_logits([0.0, 4.0, 0.0, -1.0], status="ACTIVE", gates=gates)
+        self.assertEqual(dec_corr_hi, "CORRECT_GOAL")
+
+        # Weak NEW_GOAL (~0.55) with active goal falls back to CONTINUE_GOAL.
+        dec_new_weak, _ = decode_route_logits([0.5, 0.0, 1.0, -1.0], status="DONE", gates=gates)
+        self.assertEqual(dec_new_weak, "CONTINUE_GOAL")
 
 
 class AsyncSemanticWorkerAndRouterTests(unittest.TestCase):

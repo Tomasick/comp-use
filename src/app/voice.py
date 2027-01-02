@@ -41,6 +41,7 @@ class VoiceSessionPort(Protocol):
         *,
         timeout_s: float = 300.0,
         max_turns: int = 100,
+        goal_anchor: str | None = None,
     ) -> Awaitable[SessionResult]: ...
 
 
@@ -241,11 +242,13 @@ class VoiceController:
                 self._on_goal_start(current, cur_decision)
             if self._on_task_start is not None:
                 self._on_task_start(current)
+            anchor = self._goal_tracker.active_goal_anchor() if self._goal_tracker else None
             try:
                 result = await self._session.run_task(
                     current,
                     timeout_s=self._timeout_s,
                     max_turns=self._max_turns,
+                    goal_anchor=anchor,
                 )
             except Exception as exc:
                 print(f"\n[voice] error: {exc}", flush=True)

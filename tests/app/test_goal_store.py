@@ -89,6 +89,15 @@ class SessionRunStoreTests(unittest.TestCase):
         self.assertEqual(goal_json["total_prompt_tokens"], 3000)
         self.assertEqual(goal_json["total_cached_tokens"], 2600)
         self.assertAlmostEqual(goal_json["avg_ttft_ms"], 300.0)
+        for key in (
+            "reasoning_budget_tokens",
+            "thinking_temperature",
+            "thinking_mode",
+            "max_chain_steps",
+            "dynamic_thinking",
+            "canvas",
+        ):
+            self.assertIn(key, goal_json)
         g2 = store.select_goal("Напиши Артёму", "NEW_GOAL")
         self.assertTrue(g2.out_dir.name.startswith("002-"))
         self.assertEqual(len(list(runs_dir.iterdir())), 1)

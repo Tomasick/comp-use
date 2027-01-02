@@ -23,6 +23,8 @@ class SemanticRouterConfig:
     threads: int = 2
     split_threshold: float = 0.65
     route_min_conf: float = 0.55
+    correct_min_conf: float = 0.72
+    new_goal_min_conf: float = 0.68
     min_open_words: int = 2
     goal_idle_reset_s: float = 300.0
 
@@ -42,6 +44,8 @@ def parse_semantic_config(table: dict[str, Any], base: Path) -> SemanticRouterCo
         threads=max(1, int(table.get("threads", 2))),
         split_threshold=float(table.get("split_threshold", 0.65)),
         route_min_conf=float(table.get("route_min_conf", 0.55)),
+        correct_min_conf=float(table.get("correct_min_conf", 0.72)),
+        new_goal_min_conf=float(table.get("new_goal_min_conf", 0.68)),
         min_open_words=max(1, int(table.get("min_open_words", 2))),
         goal_idle_reset_s=max(0.0, float(table.get("goal_idle_reset_s", 300.0))),
     )
@@ -52,6 +56,7 @@ def format_semantic_config(cfg: SemanticRouterConfig) -> str:
     return (
         f"  [stt.semantic] enabled={cfg.enabled} model_dir={cfg.model_dir} "
         f"threads={cfg.threads} split_threshold={cfg.split_threshold} "
-        f"route_min_conf={cfg.route_min_conf} min_open_words={cfg.min_open_words} "
+        f"route_min_conf={cfg.route_min_conf} correct_min_conf={cfg.correct_min_conf} "
+        f"new_goal_min_conf={cfg.new_goal_min_conf} min_open_words={cfg.min_open_words} "
         f"goal_idle_reset_s={cfg.goal_idle_reset_s}"
     )

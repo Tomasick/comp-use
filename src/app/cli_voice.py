@@ -48,7 +48,7 @@ class VoiceExecCtx:
     tts: TtsBridge | None = None
 
 
-def session_dataset_meta(session: AgentSession) -> dict[str, str | float]:
+def session_dataset_meta(session: AgentSession) -> dict[str, str | int | float | None]:
     """Build common metadata dict recorded on every `dataset.jsonl` row."""
     cfg = session.config
     return {
@@ -56,7 +56,11 @@ def session_dataset_meta(session: AgentSession) -> dict[str, str | float]:
         "monitor": session.monitor.name,
         "canvas": f"{session.box.content_w}x{session.box.content_h}",
         "effort": cfg.effort,
+        "reasoning_budget_tokens": cfg.reasoning_budget_tokens,
         "temperature": cfg.temperature,
+        "thinking_temperature": cfg.thinking_temperature,
+        "thinking_mode": cfg.thinking_mode,
+        "max_chain_steps": cfg.effective_max_chain_steps,
     }
 
 

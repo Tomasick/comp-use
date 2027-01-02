@@ -180,9 +180,11 @@ def load_and_split_curated(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
-    """Load curated real-log v2 sets and split deterministically into 80/20 train/eval."""
+    """Load curated real-log v3/v2 sets and split deterministically into 80/20 train/eval."""
     split_rows = _read_jsonl(curated_dir / "real_v2_split.jsonl")
-    route_rows = _read_jsonl(curated_dir / "real_v2_route.jsonl")
+    route_v3 = curated_dir / "real_v3_route.jsonl"
+    route_path = route_v3 if route_v3.is_file() else (curated_dir / "real_v2_route.jsonl")
+    route_rows = _read_jsonl(route_path)
     s_train, s_eval = _stratified_split(
         split_rows, lambda r: r.get("split_word_idx") is not None, seed
     )
@@ -209,7 +211,9 @@ def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     path.write_text(text + ("\n" if text else ""), encoding="utf-8")
 
 
-def build_oov_suite() -> dict[str, list[dict[str, Any]]]:
+def build_oov_suite(
+    route_cases: Sequence[tuple[str, str, str, str]] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     """Build strictly disjoint zero-shot OOV eval suite for split and route heads."""
     split_pos = [
         {
@@ -231,6 +235,7 @@ def build_oov_suite() -> dict[str, list[dict[str, Any]]]:
         }
         for o, t in OOV_SPLIT_NEG
     ]
+    cases = route_cases if route_cases is not None else OOV_ROUTES
     route = [
         {
             "status": s,
@@ -239,7 +244,7 @@ def build_oov_suite() -> dict[str, list[dict[str, Any]]]:
             "label": lbl,
             "lang": "oov",
         }
-        for s, g, c, lbl in OOV_ROUTES
+        for s, g, c, lbl in cases
     ]
     return {"split_pos": split_pos, "split_neg": split_neg, "route": route}
 

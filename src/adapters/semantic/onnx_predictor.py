@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import math
 import time
 from collections.abc import Sequence
@@ -14,11 +15,16 @@ from core.semantic_types import (
     ROUTE_LABELS,
     GoalStatus,
     RouteDecision,
+    RouteGateConfig,
     RouteResult,
     SplitResult,
     format_route_input,
+    format_route_pair,
     normalize_split_words,
 )
+
+ROUTE_SEG_A_MAX_TOKENS = 88
+ROUTE_SEG_B_MAX_TOKENS = 37
 
 
 class SemanticModelUnavailable(RuntimeError):
@@ -73,21 +79,61 @@ def decode_split_logits(
     return None, best_prob
 
 
+def _apply_status_mask(probs: list[float], status: GoalStatus) -> list[float]:
+    if status != "NONE":
+        return probs
+    masked = [0.0, 0.0, probs[2], probs[3]]
+    total = masked[2] + masked[3]
+    if total <= 0.0:
+        return [0.0, 0.0, 0.5, 0.5]
+    return [0.0, 0.0, masked[2] / total, masked[3] / total]
+
+
 def decode_route_logits(
     logits: Sequence[float],
     *,
-    min_noise_conf: float,
+    min_noise_conf: float = 0.55,
+    status: GoalStatus = "ACTIVE",
+    gates: RouteGateConfig | None = None,
 ) -> tuple[RouteDecision, float]:
-    """Decode Head 2 `[CONTINUE, CORRECT, NEW, NOISE]` logits with low-conf noise guard."""
-    probs = _softmax_row([float(v) for v in logits])
+    """Decode Head 2 `[CONTINUE, CORRECT, NEW, NOISE]` logits with risk-aware gates."""
+    temp = gates.temperature if gates is not None else 1.0
+    inv_t = 1.0 / max(temp, 1e-3)
+    probs = _apply_status_mask(_softmax_row([float(v) * inv_t for v in logits]), status)
     best_idx = max(range(len(ROUTE_LABELS)), key=lambda i: probs[i])
     decision = ROUTE_LABELS[best_idx]
     conf = probs[best_idx]
-    if decision == "NOISE" and conf < min_noise_conf:
+
+    noise_min = gates.noise_min_conf if gates is not None else min_noise_conf
+    correct_min = gates.correct_min_conf if gates is not None else 0.72
+    new_min = gates.new_goal_min_conf if gates is not None else 0.68
+
+    if decision == "NOISE" and conf < noise_min:
+        if status == "NONE":
+            return "NEW_GOAL", probs[2]
         non_noise = [i for i, lbl in enumerate(ROUTE_LABELS) if lbl != "NOISE"]
         fallback_idx = max(non_noise, key=lambda i: probs[i])
-        return ROUTE_LABELS[fallback_idx], probs[fallback_idx]
+        decision, conf = ROUTE_LABELS[fallback_idx], probs[fallback_idx]
+
+    if status != "NONE" and decision == "CORRECT_GOAL" and conf < correct_min:
+        return "CONTINUE_GOAL", probs[0]
+    if status != "NONE" and decision == "NEW_GOAL" and conf < new_min:
+        return "CONTINUE_GOAL", probs[0]
     return decision, conf
+
+
+def _load_model_meta(model_dir: Path, tokenizer: Any) -> tuple[str, float, int, int]:
+    meta_path = model_dir / "meta.json"
+    meta: dict[str, Any] = {}
+    if meta_path.is_file():
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    route_format = str(meta.get("route_format", "single"))
+    route_temp = float(meta.get("route_temperature", 1.0))
+    bos_default = tokenizer.token_to_id("<bos>")
+    eos_default = tokenizer.token_to_id("<eos>")
+    bos_id = int(meta.get("bos_token_id", bos_default if bos_default is not None else 2))
+    eos_id = int(meta.get("eos_token_id", eos_default if eos_default is not None else 1))
+    return route_format, route_temp, bos_id, eos_id
 
 
 def _resolve_model_files(model_dir: Path) -> tuple[Path, Path]:
@@ -132,8 +178,22 @@ class OnnxSemanticPredictor:
             str(model_path), sess_options=opts, providers=["CPUExecutionProvider"]
         )
         self._input_names = {inp.name for inp in self._session.get_inputs()}
+        (
+            self._route_format,
+            self._route_temperature,
+            self._bos_id,
+            self._eos_id,
+        ) = _load_model_meta(cfg.model_dir, self._tokenizer)
+        self._route_gates = RouteGateConfig(
+            noise_min_conf=cfg.route_min_conf,
+            correct_min_conf=cfg.correct_min_conf,
+            new_goal_min_conf=cfg.new_goal_min_conf,
+            temperature=self._route_temperature,
+        )
 
-    def _run_outputs(self, ids: list[int], mask: list[int]) -> list[Any]:
+    def _run_outputs(
+        self, ids: list[int], mask: list[int], type_ids: list[int] | None = None
+    ) -> list[Any]:
         if self._session is None:
             raise RuntimeError("semantic ONNX predictor is closed")
         np = self._np
@@ -142,8 +202,20 @@ class OnnxSemanticPredictor:
             "attention_mask": np.asarray([mask], dtype=np.int64),
         }
         if "token_type_ids" in self._input_names:
-            feed["token_type_ids"] = np.zeros((1, len(ids)), dtype=np.int64)
+            tids = type_ids if type_ids is not None else [0] * len(ids)
+            feed["token_type_ids"] = np.asarray([tids], dtype=np.int64)
         return list(self._session.run(None, feed))
+
+    def _encode_route_pair(
+        self, status: GoalStatus, goal_text: str, chunk_text: str
+    ) -> tuple[list[int], list[int], list[int]]:
+        seg_a, seg_b = format_route_pair(status, goal_text, chunk_text)
+        a_ids = self._tokenizer.encode(seg_a, add_special_tokens=False).ids[:ROUTE_SEG_A_MAX_TOKENS]
+        b_ids = self._tokenizer.encode(seg_b, add_special_tokens=False).ids[:ROUTE_SEG_B_MAX_TOKENS]
+        ids = [self._bos_id, *a_ids, self._eos_id, *b_ids, self._eos_id]
+        mask = [1] * len(ids)
+        type_ids = [0] * (len(a_ids) + 2) + [1] * (len(b_ids) + 1)
+        return ids, mask, type_ids
 
     def predict_split(self, open_words: Sequence[str], tail_words: Sequence[str]) -> SplitResult:
         """Predict whether to dispatch a prefix inside `open_words` using `tail_words`."""
@@ -170,11 +242,20 @@ class OnnxSemanticPredictor:
     def predict_route(self, status: GoalStatus, goal_text: str, chunk_text: str) -> RouteResult:
         """Predict goal lifecycle decision for `chunk_text` given current `status`/`goal_text`."""
         t0 = time.perf_counter()
-        text = format_route_input(status, goal_text, chunk_text)
-        enc = self._tokenizer.encode(text, is_pretokenized=False)
-        outputs = self._run_outputs(enc.ids, enc.attention_mask)
+        if self._route_format == "pair_v3":
+            ids, mask, type_ids = self._encode_route_pair(status, goal_text, chunk_text)
+            outputs = self._run_outputs(ids, mask, type_ids)
+        else:
+            text = format_route_input(status, goal_text, chunk_text)
+            enc = self._tokenizer.encode(text, is_pretokenized=False)
+            outputs = self._run_outputs(enc.ids, enc.attention_mask)
         route_row = outputs[1][0].tolist()
-        decision, conf = decode_route_logits(route_row, min_noise_conf=self._cfg.route_min_conf)
+        decision, conf = decode_route_logits(
+            route_row,
+            min_noise_conf=self._cfg.route_min_conf,
+            status=status,
+            gates=self._route_gates,
+        )
         latency_ms = (time.perf_counter() - t0) * 1000.0
         return RouteResult(decision, round(conf, 4), round(latency_ms, 2))
 

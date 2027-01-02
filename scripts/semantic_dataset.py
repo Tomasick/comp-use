@@ -9,9 +9,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from scripts.semantic_route_v3 import OOV_ROUTES_V3, make_route_v3
 from scripts.semantic_v2_extra import (
     build_oov_suite,
-    format_multiturn_goal,
     load_and_split_curated,
     make_v2_hard_neg_words,
     merge_curated,
@@ -19,16 +19,7 @@ from scripts.semantic_v2_extra import (
     write_v2_outputs,
 )
 from scripts.semantic_vocab import (
-    CORRECTIONS_EN,
-    CORRECTIONS_RU,
-    DOMAINS_EN,
-    DOMAINS_RU,
-    GREETINGS_EN,
-    GREETINGS_RU,
-    NOISE_SHARDS,
     OOV_APPS_LOWER,
-    PRAISE_EN,
-    PRAISE_RU,
     TRAIN_APPS_EN,
     TRAIN_APPS_RU,
     TRAIN_COMPOUNDS_EN,
@@ -45,16 +36,8 @@ from scripts.semantic_vocab import (
     TRAIN_VERBS_RU,
 )
 
-DOMAIN_KEYS = tuple(DOMAINS_RU.keys())
 CONNS_RU = ("", "", "и", "потом", "дальше", "затем", "а потом")
 CONNS_EN = ("", "", "and", "then", "next", "after that")
-
-
-def _style(rng: random.Random, text: str) -> str:
-    if not text or rng.random() < 0.45:
-        return text
-    s = text[0].upper() + text[1:]
-    return s + rng.choice(("", ".", ".", "?", "!"))
 
 
 def _svo(rng: random.Random, lang: str) -> str:
@@ -153,64 +136,6 @@ def _make_split_neg(rng: random.Random, lang: str) -> dict[str, Any]:
     return _split_row(words[:cut], words[cut:], None, lang, hard=hard)
 
 
-def _route_row(status: str, goal: str, chunk: str, label: str, lang: str) -> dict[str, Any]:
-    return {
-        "status": status,
-        "goal_text": "" if status == "NONE" else goal,
-        "chunk_text": chunk,
-        "label": label,
-        "lang": lang,
-    }
-
-
-def _make_route_new(
-    rng: random.Random, doms: Any, greets: tuple[str, ...], lang: str
-) -> dict[str, Any]:
-    r = rng.random()
-    if r < 0.22:
-        return _route_row("NONE", "", _style(rng, rng.choice(greets)), "NEW_GOAL", lang)
-    if r < 0.48:
-        d1 = rng.choice(DOMAIN_KEYS)
-        st = rng.choice(("ANSWER", "ANSWER", "DONE"))
-        base = rng.choice(greets)
-        g = format_multiturn_goal(rng, base, (), lang, force_answer=(st == "ANSWER"))
-        return _route_row(st, g, _style(rng, rng.choice(doms[d1][0])), "NEW_GOAL", lang)
-    if r < 0.65:
-        return _route_row("NONE", "", _style(rng, _svo(rng, lang)), "NEW_GOAL", lang)
-    d1, d2 = rng.sample(DOMAIN_KEYS, 2)
-    st = rng.choice(("DONE", "ANSWER", "ACTIVE"))
-    g = format_multiturn_goal(rng, rng.choice(doms[d1][0]), doms[d1][1], lang)
-    return _route_row(st, g, _style(rng, rng.choice(doms[d2][0])), "NEW_GOAL", lang)
-
-
-def _make_route(rng: random.Random, lang: str) -> dict[str, Any]:
-    doms = DOMAINS_EN if lang == "en" else DOMAINS_RU
-    greets = GREETINGS_EN if lang == "en" else GREETINGS_RU
-    corrs = CORRECTIONS_EN if lang == "en" else CORRECTIONS_RU
-    praise = PRAISE_EN if lang == "en" else PRAISE_RU
-    label = rng.choices(
-        ("CONTINUE_GOAL", "CORRECT_GOAL", "NEW_GOAL", "NOISE"), weights=(0.33, 0.24, 0.33, 0.10)
-    )[0]
-    if label == "NOISE":
-        st = rng.choice(("NONE", "DONE", "ACTIVE", "ANSWER"))
-        d1 = rng.choice(DOMAIN_KEYS)
-        base_g = rng.choice(doms[d1][0])
-        g = "" if st == "NONE" else format_multiturn_goal(rng, base_g, doms[d1][1], lang)
-        return _route_row(st, g, _style(rng, rng.choice(NOISE_SHARDS)), label, lang)
-    if label == "CORRECT_GOAL":
-        d1 = rng.choice(DOMAIN_KEYS)
-        g = format_multiturn_goal(rng, rng.choice(doms[d1][0]), doms[d1][1], lang)
-        return _route_row(
-            rng.choice(("ACTIVE", "DONE", "ANSWER")), g, _style(rng, rng.choice(corrs)), label, lang
-        )
-    if label == "NEW_GOAL":
-        return _make_route_new(rng, doms, greets, lang)
-    d1 = rng.choice(DOMAIN_KEYS)
-    g = format_multiturn_goal(rng, rng.choice(doms[d1][0]), doms[d1][1], lang)
-    c = rng.choice(praise) if rng.random() < 0.25 else rng.choice(doms[d1][1])
-    return _route_row(rng.choice(("ACTIVE", "DONE", "ANSWER")), g, _style(rng, c), label, lang)
-
-
 def _assert_no_oov_leak(rows: list[dict[str, Any]]) -> None:
     for row in rows:
         blob = " ".join(
@@ -226,9 +151,9 @@ def generate_dataset(
     *,
     seed: int = 42,
     n_split: int = 16000,
-    n_route: int = 14000,
+    n_route: int = 20000,
     curated_dir: Path | None = None,
-    curated_repeat: int = 10,
+    curated_repeat: int = 8,
 ) -> dict[str, int]:
     """Generate high-diversity unique RU/EN datasets + strictly disjoint OOV eval suite."""
     rng = random.Random(seed)  # noqa: S311 - deterministic synthetic seed
@@ -241,7 +166,7 @@ def generate_dataset(
         if key not in seen_s or len(seen_s) > n_split // 2:
             seen_s.add(key)
             splits.append(row)
-    routes = [_make_route(rng, "ru" if rng.random() < 0.65 else "en") for _ in range(n_route)]
+    routes = [make_route_v3(rng, "ru" if rng.random() < 0.65 else "en") for _ in range(n_route)]
     cut_s, cut_r = int(len(splits) * 0.9), int(len(routes) * 0.9)
     split_train, split_val = splits[:cut_s], splits[cut_s:]
     route_train, route_val = routes[:cut_r], routes[cut_r:]
@@ -257,7 +182,7 @@ def generate_dataset(
     _assert_no_oov_leak(split_train)
     _assert_no_oov_leak(route_train)
 
-    oov = build_oov_suite()
+    oov = build_oov_suite(OOV_ROUTES_V3)
     write_v2_outputs(out_dir, (split_train, split_val), (route_train, route_val), oov, real_eval)
     counts = {
         "split_train": len(split_train),
@@ -268,7 +193,7 @@ def generate_dataset(
         "real_eval": len(real_eval),
         "oov_eval": len(oov["split_pos"]) + len(oov["split_neg"]) + len(oov["route"]),
     }
-    meta = {"version": "v2" if curated_dir else "v1", "seed": seed, **counts}
+    meta = {"version": "v3" if curated_dir else "v3-synth", "seed": seed, **counts}
     (out_dir / "dataset_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return counts
 

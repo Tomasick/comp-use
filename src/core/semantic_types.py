@@ -47,6 +47,16 @@ class RouteResult:
     latency_ms: float
 
 
+@dataclass(frozen=True, slots=True)
+class RouteGateConfig:
+    """Risk-aware confidence gates and temperature calibration for Head 2 decoding."""
+
+    noise_min_conf: float = 0.60
+    correct_min_conf: float = 0.72
+    new_goal_min_conf: float = 0.68
+    temperature: float = 1.0
+
+
 def format_split_input(open_words: Sequence[str], tail_words: Sequence[str]) -> str:
     """Format stable `open_words` and volatile lookahead `tail_words` for Head 1."""
     open_part = " ".join(w for w in open_words if w)
@@ -59,12 +69,21 @@ def format_split_input(open_words: Sequence[str], tail_words: Sequence[str]) -> 
 
 
 def format_route_input(status: GoalStatus, goal_text: str, chunk_text: str) -> str:
-    """Format active goal context and incoming speech chunk for Head 2."""
+    """Format active goal context and incoming speech chunk for legacy single-seq Head 2."""
     goal_clean = " ".join(goal_text.split())
     chunk_clean = " ".join(chunk_text.split())
     if status == "NONE" or not goal_clean:
         return f"[{status}] [SEP] {chunk_clean}"
     return f"[{status}] {goal_clean} [SEP] {chunk_clean}"
+
+
+def format_route_pair(status: GoalStatus, goal_text: str, chunk_text: str) -> tuple[str, str]:
+    """Format active goal context and incoming chunk as a native `(seg_a, seg_b)` pair."""
+    goal_clean = " ".join(goal_text.split())
+    chunk_clean = " ".join(chunk_text.split())
+    if status == "NONE" or not goal_clean:
+        return (f"[{status}]", chunk_clean)
+    return (f"[{status}] {goal_clean}", chunk_clean)
 
 
 class SemanticPredictor(Protocol):
