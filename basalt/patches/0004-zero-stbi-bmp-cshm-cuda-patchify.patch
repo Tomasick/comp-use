@@ -1,0 +1,614 @@
+# Patch 0004: Zero-stbi BMP/CSHM parser and fused CUDA preprocess+patchify kernel
+# Base: jesdga95/basalt @ 65ab75e (MIT License)
+
+diff --git a/data/flags.toml b/data/flags.toml
+index cacd9de..0f1d773 100644
+--- a/data/flags.toml
++++ b/data/flags.toml
+@@ -169,6 +169,8 @@ vision-resident.flag = {models = ["qwen4exp"]}
+ vision-resident.help = "--serve keeps the in-engine image encoder and a capped workspace permanently in VRAM\ninstead of borrowing and refilling expert-cache slots per image (pair with\n--vision-max-tokens)"
+ vision-max-tokens.flag = {value = "N", type = "int", min = 0, default = 0, models = ["qwen4exp"]}
+ vision-max-tokens.help = "cap merged image tokens for in-engine vision (default {default}: 1536 with\n--vision-resident, model default with --vision)"
++vision-unsharp.flag = {value = "F", type = "f64", default = 0.0, models = ["qwen4exp"]}
++vision-unsharp.help = "optional unsharp mask amount applied during GPU downscale (default {default}: off)"
+ no-prompt-skip.flag = {models = ["deepseek41"]}
+ no-prompt-skip.help = "a model that stops far prompt rows short runs them through every layer: slower\nreads, the same math from the last prompt token on, another batch shape's rounding"
+ no-prompt-skip.doc = {type = "switch", default = "off", text = "DeepSeek only. Run every row through every layer, the last one up to its attention. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip)"}
+diff --git a/docs/configuration/basalt_config.schema.json b/docs/configuration/basalt_config.schema.json
+index a66e247..23da3ae 100644
+--- a/docs/configuration/basalt_config.schema.json
++++ b/docs/configuration/basalt_config.schema.json
+@@ -181,6 +181,7 @@
+     "vision-external": {"type": "boolean", "description": "The server takes images whose embeddings come from `basalt-vision --model FILE` (the server's `vision` with a GPU number starts it)."},
+     "vision-resident": {"type": "boolean", "description": "--serve keeps the in-engine image encoder and a capped workspace permanently in VRAM instead of borrowing and refilling expert-cache slots per image (pair with --vision-max-tokens)"},
+     "vision-max-tokens": {"type": ["string", "number"], "description": "cap merged image tokens for in-engine vision (default {default}: 1536 with --vision-resident, model default with --vision)"},
++    "vision-unsharp": {"type": ["string", "number"], "description": "optional unsharp mask amount applied during GPU downscale (default {default}: off)"},
+     "no-prompt-skip": {"type": "boolean", "description": "DeepSeek only. Run every row through every layer, the last one up to its attention. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip)"},
+     "prompt-cache": {"type": ["string", "number"], "description": "Conversation checkpoints a conversation keeps, about 118 MB of RAM each on Flash-Next. `0` reads every prompt from the start."},
+     "checkpoint-pool-mib": {"type": ["string", "number"], "description": "Page-locked RAM the checkpoints of every slot share, held from start (never more than the slots can hold). The pool is capped by the host RAM the load leaves; Flash-Next holds one conversation's checkpoints before its RAM copy, so the slots never take RAM from the experts. Past it the least recently used checkpoint leaves. An asked pool below two checkpoints stops the start; one that the RAM cap leaves below two is turned off with a warning, and the start goes on without a pool."},
+diff --git a/include/basalt/model/flag_defaults.hpp b/include/basalt/model/flag_defaults.hpp
+index e79db3e..654ff25 100644
+--- a/include/basalt/model/flag_defaults.hpp
++++ b/include/basalt/model/flag_defaults.hpp
+@@ -27,6 +27,7 @@ inline constexpr int top_k = 20;
+ inline constexpr double top_p = 0.95;
+ inline constexpr double temperature = 1.0;
+ inline constexpr int vision_max_tokens = 0;
++inline constexpr double vision_unsharp = 0.0;
+ inline constexpr int prompt_cache = 6;
+ inline constexpr int64_t checkpoint_pool_mib = 4096;
+ inline constexpr int64_t conversation_cache_mib = 0;
+diff --git a/include/basalt/model/flag_table.inc b/include/basalt/model/flag_table.inc
+index 1608760..44c9eee 100644
+--- a/include/basalt/model/flag_table.inc
++++ b/include/basalt/model/flag_table.inc
+@@ -1,7 +1,7 @@
+ // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
+ // table preamble 3557 sha256 ae4442590b8ed6369c176ddb799da725c1dfa5fc0ecec55536da84e8ec6db305
+ //
+-// table engine 73286 sha256 46ada780d9fc61635fbd7388c990077e56df3ec90213ce97cc0d59197f1e3256
++// table engine 73481 sha256 cc5192bb03731fc865f5695299c7a1e6038b5881ed621a0666596c74ce5b8dc1
+ //
+ // table server 33608 sha256 fa032fa6a10bd2b2137fb6c522ed287ddc607a21cae2f9719fbdd4d8e373bfbe
+ //
+@@ -165,6 +165,7 @@ BASALT_FLAG(vision, "--vision", Switch, true, false, 0x0, 0x0, 0, "", "", "basal
+ BASALT_FLAG(vision_external, "--vision-external", Switch, true, false, 0x0, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(vision_max_tokens, "--vision-max-tokens", Int, false, false, 0x1, 0x7ff, 0, "", "", "basalt")
+ BASALT_FLAG(vision_resident, "--vision-resident", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
++BASALT_FLAG(vision_unsharp, "--vision-unsharp", F64, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(vram_elastic, "--vram-elastic", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(vram_reserve_mib, "--vram-reserve-mib", Int, true, false, 0x0, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(vram_segment_mib, "--vram-segment-mib", I64, false, false, 0x1, 0x0, 0, "", "", "basalt")
+diff --git a/include/basalt/program/options.hpp b/include/basalt/program/options.hpp
+index 5fc30d7..54e95c5 100644
+--- a/include/basalt/program/options.hpp
++++ b/include/basalt/program/options.hpp
+@@ -186,6 +186,8 @@ struct CommonOptions {
+     bool vision_resident = false;
+     /// --vision-max-tokens N: cap merged image tokens for in-engine vision (0 = 1536 in resident mode, model max otherwise).
+     int vision_max_tokens = 0;
++    /// --vision-unsharp F: optional unsharp mask strength for GPU downscale (0.0 = off).
++    float vision_unsharp = 0.0f;
+     /// --serve: how many conversation checkpoints to keep between requests (0 = every request reads its whole prompt
+     /// again).  One is the GDN recurrence of the 36 layers, the QSA indexer tails and the PLE history (~118 MB of host
+     /// RAM); the KV cache itself is positional and stays where it is.
+diff --git a/include/basalt/vision/encoder_cuda.hpp b/include/basalt/vision/encoder_cuda.hpp
+index e220634..6e180ad 100644
+--- a/include/basalt/vision/encoder_cuda.hpp
++++ b/include/basalt/vision/encoder_cuda.hpp
+@@ -58,6 +58,9 @@ public:
+     /// As CpuEncoder::encode (a picture's 768-wide rows or a video group's 1536-wide ones); the taps copy to the host
+     /// and are for parity runs only.
+     bool encode(const std::vector<float>& patches, Size canvas, std::vector<float>& out, const TapFn& tap = {});
++    /// Zero-stbi fast path for raw RGB/BGR/BGRA/RGBA pixels: copies raw uint8 bytes into device scratch, runs fused
++    /// normalize+patchify (and optional area resize + unsharp) on the GPU, then executes the standard ViT forward.
++    bool encode_raw(const RawPixelsView& px, Size canvas, float unsharp_amount, std::vector<float>& out);
+     /// A tower that reads the picture itself: the picture's bytes go to the device, which cuts the patch rows. The
+     /// class-token tower as CpuEncoder::encode_padded (the picture padded to whole cells); the pooled tower takes a picture
+     /// of whole cells of k x k patches and gives a row per cell, the cells in raster order.
+diff --git a/include/basalt/vision/preprocess.hpp b/include/basalt/vision/preprocess.hpp
+index c1282bb..b86b855 100644
+--- a/include/basalt/vision/preprocess.hpp
++++ b/include/basalt/vision/preprocess.hpp
+@@ -19,6 +19,43 @@ struct Image {
+     std::vector<uint8_t> rgb;   ///< interleaved, w * h * 3
+ };
+ 
++enum class PixelFormat : uint32_t {
++    RGB24 = 0,
++    BGR24 = 1,
++    BGRA32 = 2,
++    RGBA32 = 3,
++};
++
++struct RawPixelsView {
++    const uint8_t* data = nullptr;
++    int w = 0;
++    int h = 0;
++    int stride = 0;
++    PixelFormat format = PixelFormat::RGB24;
++    bool bottom_up = false;
++};
++
++struct ShmFrameHeader {
++    uint32_t magic;      ///< 0x4D485343u ("CSHM")
++    uint32_t width;
++    uint32_t height;
++    uint32_t stride;
++    uint32_t format;     ///< PixelFormat
++    uint32_t flags;      ///< bit 0: bottom_up
++    uint64_t frame_id;
++};
++
++inline constexpr uint32_t kShmFrameMagic = 0x4D485343u;
++inline constexpr int64_t kMaxImagePixels = 64ll << 20;
++
++/// Zero-copy view over a `CSHM` shared-memory frame header followed by raw pixels.
++bool try_parse_shm_frame(const uint8_t* data, size_t len, RawPixelsView& out,
++                         int64_t max_pixels = kMaxImagePixels);
++
++/// Zero-copy view over an uncompressed 24-bit or 32-bit BI_RGB BMP buffer (`stbi`-free fast path).
++bool try_parse_uncompressed_bmp(const uint8_t* data, size_t len, RawPixelsView& out,
++                                int64_t max_pixels = kMaxImagePixels);
++
+ struct Geometry {
+     int patch = 16;          ///< pixels per patch side
+     int merge = 2;           ///< patches per merged token side
+@@ -31,11 +68,6 @@ struct Size {
+     bool operator==(const Size& o) const { return w == o.w && h == o.h; }
+ };
+ 
+-/// The most pixels one image may have.  A decode guard, not the model's input size: `fit_size` scales the picture
+-/// into `max_tokens` merged tokens, so this only bounds the work one request can ask for.  64 MP accepts a phone
+-/// camera's full-resolution photo.
+-inline constexpr int64_t kMaxImagePixels = 64ll << 20;
+-
+ /// Validate an encoded image's header and report its source dimensions without allocating or decoding its pixels.
+ bool image_dimensions(const uint8_t* data, size_t len, Size& out, std::string& err,
+                       int64_t max_pixels = kMaxImagePixels);
+diff --git a/src/models/qwen4exp/serve/engine.hpp b/src/models/qwen4exp/serve/engine.hpp
+index ddc1a82..0248f09 100644
+--- a/src/models/qwen4exp/serve/engine.hpp
++++ b/src/models/qwen4exp/serve/engine.hpp
+@@ -388,6 +388,7 @@ private:
+     bool aux_vis_attach(int64_t tokens, std::string& e);
+     void aux_vis_detach();
+     bool vis_encode(const std::vector<float>& patches, basalt::vision::Size sz, std::vector<float>& rows, std::string& e);
++    bool vis_encode_raw(const basalt::vision::RawPixelsView& px, basalt::vision::Size sz, std::vector<float>& rows, std::string& e);
+     basalt::model::Result slot_embeddings(int b, const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid);
+     int64_t vis_attached_tokens = 0;
+     int vis_max_tokens = 0;   ///< tensor mode: the merged tokens an image is scaled down to (0: the model's own limit)
+diff --git a/src/models/qwen4exp/serve/vision.cpp b/src/models/qwen4exp/serve/vision.cpp
+index e99bf82..7031dc4 100644
+--- a/src/models/qwen4exp/serve/vision.cpp
++++ b/src/models/qwen4exp/serve/vision.cpp
+@@ -603,6 +603,16 @@ bool Engine::vis_encode(const std::vector<float>& patches, basalt::vision::Size
+     return true;
+ }
+ 
++bool Engine::vis_encode_raw(const basalt::vision::RawPixelsView& px, basalt::vision::Size sz, std::vector<float>& rows, std::string& e) {
++    if (!vis_attach(std::max<int64_t>((int64_t) (sz.w / 16) * (sz.h / 16) / 4, 1), e)) return false;
++    const basalt::core::OnDevice on_vis(tp.active ? tp.dev : 0);
++    if (!vis_enc.encode_raw(px, sz, o.vision_unsharp, rows)) {
++        e = "the vision encoder failed: " + vis_enc.last_error();
++        return false;
++    }
++    return true;
++}
++
+ // ---- the session's side
+ 
+ bool Session::reads_patches() const { return e_.o.vision_in_engine; }
+@@ -635,8 +645,19 @@ Result prepare_image(const uint8_t* data, size_t bytes, const basalt::vision::Ge
+ 
+ Result Session::encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows, basalt::model::ImageGrid& grid) {
+     if (!e_.o.vision_in_engine) return {Status::NotImplemented, "qwen4exp: started without --vision"};
+-    PreparedImage image;
+     const auto geo = image_geometry(vision_geometry(), e_.vis_max_tokens);
++    basalt::vision::RawPixelsView raw_px;
++    if (basalt::vision::try_parse_shm_frame(data, bytes, raw_px, basalt::vision::kMaxImagePixels) ||
++        basalt::vision::try_parse_uncompressed_bmp(data, bytes, raw_px, basalt::vision::kMaxImagePixels)) {
++        const basalt::vision::Size sz = cache_image_size(raw_px.w, raw_px.h, geo, e_.vis_cache_limit);
++        std::string err;
++        if (e_.vis_encode_raw(raw_px, sz, rows, err)) {
++            n_rows = (int) (rows.size() / (size_t) e_.g.n_embd);
++            grid = {sz.w / (geo.patch * geo.merge), sz.h / (geo.patch * geo.merge), sz.w, sz.h};
++            return {};
++        }
++    }
++    PreparedImage image;
+     if (Result r = prepare_image(data, bytes, geo, image, e_.vis_cache_limit); !r.ok()) return r;
+     if (Result r = encode_patches(image.patches, image.size.w, image.size.h, rows); !r.ok()) return r;
+     n_rows = (int) (rows.size() / (size_t) e_.g.n_embd);
+diff --git a/src/program/cli/arguments.cpp b/src/program/cli/arguments.cpp
+index e078549..f3de200 100644
+--- a/src/program/cli/arguments.cpp
++++ b/src/program/cli/arguments.cpp
+@@ -216,6 +216,13 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
+     case Flag::vision_external: o.vision = true; break;
+     case Flag::vision_resident: o.vision = true; o.vision_in_engine = true; o.vision_resident = true; break;
+     case Flag::vision_max_tokens: o.vision_max_tokens = (int) v.number; break;
++    case Flag::vision_unsharp:
++        if (!std::isfinite(v.real) || v.real < 0.0 || v.real > 2.0) {
++            basalt::log::error("basalt", "--vision-unsharp: expected a finite number in [0.0, 2.0]");
++            return 2;
++        }
++        o.vision_unsharp = (float) v.real;
++        break;
+     case Flag::prompt_cache: o.prompt_cache = (int) v.number; break;
+     case Flag::prompt_cache_every: o.prompt_cache_every = v.number; break;
+     case Flag::late_edit_checkpoint: o.late_edit_checkpoint = true; break;
+diff --git a/src/program/cli/flag_help.inc b/src/program/cli/flag_help.inc
+index 29860be..08eabda 100644
+--- a/src/program/cli/flag_help.inc
++++ b/src/program/cli/flag_help.inc
+@@ -87,6 +87,7 @@
+ "                       --vision-max-tokens)\n"
+ "  --vision-max-tokens N  cap merged image tokens for in-engine vision (default 0: 1536 with\n"
+ "                       --vision-resident, model default with --vision)\n"
++"  --vision-unsharp F   optional unsharp mask amount applied during GPU downscale (default 0.0: off)\n"
+ "  --no-prompt-skip     a model that stops far prompt rows short runs them through every layer: slower\n"
+ "                       reads, the same math from the last prompt token on, another batch shape's rounding\n"
+ "  --prompt-cache N     --serve: keep N conversation checkpoints between requests (default 6, ~118 MB\n"
+diff --git a/src/vision/encoder_cuda.cu b/src/vision/encoder_cuda.cu
+index 5678f35..f37d842 100644
+--- a/src/vision/encoder_cuda.cu
++++ b/src/vision/encoder_cuda.cu
+@@ -152,6 +152,11 @@ struct CudaEncoder::Impl {
+     float *d_patches = nullptr, *x = nullptr, *g = nullptr, *rope = nullptr, *d_out = nullptr;
+     __nv_bfloat16* act = nullptr;
+     __half *qh = nullptr, *kh = nullptr, *vh = nullptr;
++    // Reusable pinned host staging buffers for zero-stbi raw pixel H2D and fast embedding D2H readback.
++    uint8_t* raw_pin = nullptr;
++    size_t raw_pin_cap = 0;
++    float* out_pin = nullptr;
++    size_t out_pin_cap = 0;
+ 
+     struct StreamSyncOnFail {
+         cudaStream_t s;
+@@ -176,6 +181,8 @@ struct CudaEncoder::Impl {
+             return;
+         }
+         if (stream) (void) cudaStreamSynchronize(stream);
++        if (raw_pin) { cudaFreeHost(raw_pin); raw_pin = nullptr; raw_pin_cap = 0; }
++        if (out_pin) { cudaFreeHost(out_pin); out_pin = nullptr; out_pin_cap = 0; }
+         if (own) {
+             cudaFree(own);
+             own = nullptr;
+@@ -427,27 +434,33 @@ struct CudaEncoder::Impl {
+     }
+     void* own = nullptr;   // the arena `init` allocated
+ 
+-    bool run(const std::vector<float>& patches, Size canvas, std::vector<float>& out, const TapFn& tap) {
+-        if (cls || pool) { fail("this projector reads a picture, not patch rows"); return false; }
+-        if (!arena || nmax <= 0 || canvas.w <= 0 || canvas.h <= 0) {
+-            fail("image outside the sized range");
++    bool ensure_raw_pin(size_t need) {
++        if (raw_pin_cap >= need) return true;
++        if (raw_pin) { cudaFreeHost(raw_pin); raw_pin = nullptr; raw_pin_cap = 0; }
++        const size_t cap = std::max<size_t>(need, 8u << 20);
++        if (cudaHostAlloc(&raw_pin, cap, cudaHostAllocWriteCombined) != cudaSuccess) {
++            (void) cudaGetLastError();
+             return false;
+         }
+-        const int gx = canvas.w / 16, gy = canvas.h / 16;
+-        const int64_t n64 = (int64_t) gx * (int64_t) gy;
+-        if (gx <= 0 || gy <= 0 || (gx & 1) != 0 || (gy & 1) != 0 || n64 > nmax) {
+-            fail("image outside the sized range");
++        raw_pin_cap = cap;
++        return true;
++    }
++
++    bool ensure_out_pin(size_t floats) {
++        const size_t need = floats * sizeof(float);
++        if (out_pin_cap >= need) return true;
++        if (out_pin) { cudaFreeHost(out_pin); out_pin = nullptr; out_pin_cap = 0; }
++        if (cudaHostAlloc(&out_pin, need, cudaHostAllocDefault) != cudaSuccess) {
++            (void) cudaGetLastError();
+             return false;
+         }
+-        const int n = (int) n64, m = n / 4, ow = gx / 2;
+-        const bool pair = !hy4 && (int64_t) patches.size() == (int64_t) n * 1536;   // a video group: the two taps apart
++        out_pin_cap = need;
++        return true;
++    }
++
++    bool run_from_patches(float* in, int n, int gx, int gy, bool pair, std::vector<float>& out, const TapFn& tap) {
++        const int m = n / 4, ow = gx / 2;
+         const int out_rows = hy4 ? m + m / ow : m;
+-        if ((!pair && (int64_t) patches.size() != (int64_t) n * 768) || (hy4 && out_rows > nmax / 4 + (int) kNewlineRows)) {
+-            fail("image outside the sized range");
+-            return false;
+-        }
+-        const basalt::core::OnDevice od(device);
+-        StreamSyncOnFail guard{stream, layerwise ? copy_stream : nullptr};
+         auto host_tap = [&](const std::string& name, const void* dev, size_t count, bool bf) -> bool {
+             if (!tap) return true;
+             CK(cudaStreamSynchronize(stream));
+@@ -461,9 +474,6 @@ struct CudaEncoder::Impl {
+             tap(name, h.data(), count);
+             return true;
+         };
+-        // a video group's rows are twice as wide: they go to the FFN buffer, which is free until the first layer
+-        float* in = pair ? g : d_patches;
+-        CK(cudaMemcpyAsync(in, patches.data(), patches.size() * 4, cudaMemcpyHostToDevice, stream));
+         if (!gemm_f32(in, pair ? wpatch2 : wpatch, x, n, E, pair ? 1536 : 768)) return false;
+         if (hy4) launch_embed_finish_interp(x, bpatch, pos, n, gx, gy, edge, stream);
+         else launch_embed_finish(x, bpatch, pos, n, gx, gy, stream);
+@@ -514,14 +524,91 @@ struct CudaEncoder::Impl {
+         if (!gemm_bf16(act, wm2, g, m, proj, 4 * E)) return false;
+         if (hy4) launch_bias_copy_lines(g, bm2, newline, d_out, m, proj, ow, stream);
+         else launch_bias_copy(g, bm2, d_out, m, proj, stream);
+-        out.resize((size_t) out_rows * proj);
+-        CK(cudaMemcpyAsync(out.data(), d_out, out.size() * 4, cudaMemcpyDeviceToHost, stream));
+-        CK(cudaStreamSynchronize(stream));
++        const size_t nfloats = (size_t) out_rows * proj;
++        out.resize(nfloats);
++        if (!tap && ensure_out_pin(nfloats)) {
++            CK(cudaMemcpyAsync(out_pin, d_out, nfloats * 4, cudaMemcpyDeviceToHost, stream));
++            CK(cudaStreamSynchronize(stream));
++            std::memcpy(out.data(), out_pin, nfloats * 4);
++        } else {
++            CK(cudaMemcpyAsync(out.data(), d_out, nfloats * 4, cudaMemcpyDeviceToHost, stream));
++            CK(cudaStreamSynchronize(stream));
++        }
+         CK(cudaGetLastError());
+-        guard.ok = true;
+         if (tap) tap("out", out.data(), out.size());
+         return true;
+     }
++
++    bool run_raw(const RawPixelsView& px, Size canvas, float unsharp_amount, std::vector<float>& out) {
++        if (cls || pool || hy4) { fail("raw pixel fast path unavailable for this projector"); return false; }
++        if (!arena || nmax <= 0 || !px.data || px.w <= 0 || px.h <= 0 || px.stride <= 0 ||
++            canvas.w <= 0 || canvas.h <= 0 || d_patches == x) {
++            fail("image outside the sized range");
++            return false;
++        }
++        const int gx = canvas.w / 16, gy = canvas.h / 16;
++        const int64_t n64 = (int64_t) gx * (int64_t) gy;
++        if (gx <= 0 || gy <= 0 || (gx & 1) != 0 || (gy & 1) != 0 || n64 > nmax) {
++            fail("image outside the sized range");
++            return false;
++        }
++        const size_t raw_bytes = (size_t) px.stride * (size_t) px.h;
++        const size_t x_bytes = (size_t) nmax * (size_t) E * sizeof(float);
++        if (raw_bytes > x_bytes) { fail("raw frame exceeds encoder scratch"); return false; }
++        int bpp = 3, r_idx = 0, g_idx = 1, b_idx = 2;
++        if (px.format == PixelFormat::BGR24) { bpp = 3; r_idx = 2; g_idx = 1; b_idx = 0; }
++        else if (px.format == PixelFormat::BGRA32) { bpp = 4; r_idx = 2; g_idx = 1; b_idx = 0; }
++        else if (px.format == PixelFormat::RGBA32) { bpp = 4; r_idx = 0; g_idx = 1; b_idx = 2; }
++        const basalt::core::OnDevice od(device);
++        StreamSyncOnFail guard{stream, layerwise ? copy_stream : nullptr};
++        if (ensure_raw_pin(raw_bytes)) {
++            std::memcpy(raw_pin, px.data, raw_bytes);
++            CK(cudaMemcpyAsync(x, raw_pin, raw_bytes, cudaMemcpyHostToDevice, stream));
++        } else {
++            CK(cudaMemcpyAsync(x, px.data, raw_bytes, cudaMemcpyHostToDevice, stream));
++        }
++        const uint8_t* d_raw = reinterpret_cast<const uint8_t*>(x);
++        const int n = (int) n64;
++        if (px.w == canvas.w && px.h == canvas.h) {
++            launch_qwen4_patch_rows(d_raw, px.w, px.h, px.stride, bpp, r_idx, g_idx, b_idx, px.bottom_up,
++                                    gx, d_patches, n, stream);
++        } else {
++            launch_qwen4_resize_patch_rows(d_raw, px.w, px.h, px.stride, bpp, r_idx, g_idx, b_idx, px.bottom_up,
++                                           canvas.w, canvas.h, gx, unsharp_amount, d_patches, n, stream);
++        }
++        if (!run_from_patches(d_patches, n, gx, gy, false, out, {})) return false;
++        guard.ok = true;
++        return true;
++    }
++
++    bool run(const std::vector<float>& patches, Size canvas, std::vector<float>& out, const TapFn& tap) {
++        if (cls || pool) { fail("this projector reads a picture, not patch rows"); return false; }
++        if (!arena || nmax <= 0 || canvas.w <= 0 || canvas.h <= 0) {
++            fail("image outside the sized range");
++            return false;
++        }
++        const int gx = canvas.w / 16, gy = canvas.h / 16;
++        const int64_t n64 = (int64_t) gx * (int64_t) gy;
++        if (gx <= 0 || gy <= 0 || (gx & 1) != 0 || (gy & 1) != 0 || n64 > nmax) {
++            fail("image outside the sized range");
++            return false;
++        }
++        const int n = (int) n64, m = n / 4, ow = gx / 2;
++        const bool pair = !hy4 && (int64_t) patches.size() == (int64_t) n * 1536;   // a video group: the two taps apart
++        const int out_rows = hy4 ? m + m / ow : m;
++        if ((!pair && (int64_t) patches.size() != (int64_t) n * 768) || (hy4 && out_rows > nmax / 4 + (int) kNewlineRows)) {
++            fail("image outside the sized range");
++            return false;
++        }
++        const basalt::core::OnDevice od(device);
++        StreamSyncOnFail guard{stream, layerwise ? copy_stream : nullptr};
++        // a video group's rows are twice as wide: they go to the FFN buffer, which is free until the first layer
++        float* in = pair ? g : d_patches;
++        CK(cudaMemcpyAsync(in, patches.data(), patches.size() * 4, cudaMemcpyHostToDevice, stream));
++        if (!run_from_patches(in, n, gx, gy, pair, out, tap)) return false;
++        guard.ok = true;
++        return true;
++    }
+     // The class-token tower on a picture at its own size: its bytes go to the device, which cuts them into normalised bf16
+     // patch rows; the sequence is the class token and the patches in merge order; every product runs a chunk of rows.
+     bool run_cls(const Image& img, std::vector<float>& out, const TapFn& tap) {
+@@ -697,6 +784,10 @@ bool CudaEncoder::encode(const std::vector<float>& patches, Size canvas, std::ve
+     return impl_->run(patches, canvas, out, tap);
+ }
+ 
++bool CudaEncoder::encode_raw(const RawPixelsView& px, Size canvas, float unsharp_amount, std::vector<float>& out) {
++    return impl_->run_raw(px, canvas, unsharp_amount, out);
++}
++
+ bool CudaEncoder::encode_padded(const Image& img, std::vector<float>& out, const TapFn& tap) {
+     if (impl_->pool) return impl_->run_pool(img, out, tap);
+     if (!impl_->cls) {
+diff --git a/src/vision/preprocess.cpp b/src/vision/preprocess.cpp
+index a4e20ac..f2e75be 100644
+--- a/src/vision/preprocess.cpp
++++ b/src/vision/preprocess.cpp
+@@ -46,6 +46,63 @@ bool image_header(const uint8_t* data, size_t len, int64_t max_pixels, int& w, i
+ 
+ }  // namespace
+ 
++namespace {
++
++uint16_t read_u16_le(const uint8_t* p) {
++    return (uint16_t) p[0] | (uint16_t) ((uint16_t) p[1] << 8);
++}
++
++uint32_t read_u32_le(const uint8_t* p) {
++    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
++}
++
++int32_t read_i32_le(const uint8_t* p) {
++    return static_cast<int32_t>(read_u32_le(p));
++}
++
++}  // namespace
++
++bool try_parse_shm_frame(const uint8_t* data, size_t len, RawPixelsView& out, int64_t max_pixels) {
++    if (data == nullptr || len < sizeof(ShmFrameHeader)) return false;
++    ShmFrameHeader hdr{};
++    std::memcpy(&hdr, data, sizeof hdr);
++    if (hdr.magic != kShmFrameMagic || hdr.width == 0 || hdr.height == 0) return false;
++    if (hdr.format > (uint32_t) PixelFormat::RGBA32) return false;
++    if (max_pixels <= 0 || (int64_t) hdr.width * (int64_t) hdr.height > max_pixels) return false;
++    const int bpp = hdr.format >= (uint32_t) PixelFormat::BGRA32 ? 4 : 3;
++    const uint64_t min_stride = (uint64_t) hdr.width * (uint64_t) bpp;
++    const uint64_t stride = hdr.stride > 0 ? (uint64_t) hdr.stride : min_stride;
++    if (stride < min_stride) return false;
++    const uint64_t px_bytes = stride * (uint64_t) hdr.height;
++    if (sizeof(ShmFrameHeader) + px_bytes > (uint64_t) len) return false;
++    out = {data + sizeof(ShmFrameHeader), (int) hdr.width, (int) hdr.height, (int) stride,
++           static_cast<PixelFormat>(hdr.format), (hdr.flags & 1u) != 0};
++    return true;
++}
++
++bool try_parse_uncompressed_bmp(const uint8_t* data, size_t len, RawPixelsView& out, int64_t max_pixels) {
++    if (data == nullptr || len < 54 || data[0] != 'B' || data[1] != 'M') return false;
++    const uint32_t pixel_offset = read_u32_le(data + 10);
++    const uint32_t dib_size = read_u32_le(data + 14);
++    if (dib_size < 40 || (size_t) 14 + dib_size > len || pixel_offset < (uint32_t) (14 + dib_size)) return false;
++    const int32_t w = read_i32_le(data + 18);
++    const int32_t raw_h = read_i32_le(data + 22);
++    const uint16_t planes = read_u16_le(data + 26);
++    const uint16_t bpp = read_u16_le(data + 28);
++    const uint32_t compression = read_u32_le(data + 30);
++    if (w <= 0 || raw_h == 0 || raw_h == INT32_MIN || planes != 1 || compression != 0) return false;
++    if (bpp != 24 && bpp != 32) return false;
++    const int32_t h = raw_h < 0 ? -raw_h : raw_h;
++    if (max_pixels <= 0 || (int64_t) w * (int64_t) h > max_pixels) return false;
++    const uint64_t row_bytes = (uint64_t) w * (uint64_t) (bpp / 8);
++    const uint64_t stride = (row_bytes + 3ull) & ~3ull;
++    const uint64_t px_bytes = stride * (uint64_t) h;
++    if ((uint64_t) pixel_offset + px_bytes > (uint64_t) len) return false;
++    out = {data + pixel_offset, (int) w, (int) h, (int) stride,
++           bpp == 32 ? PixelFormat::BGRA32 : PixelFormat::BGR24, raw_h > 0};
++    return true;
++}
++
+ bool image_dimensions(const uint8_t* data, size_t len, Size& out, std::string& err, int64_t max_pixels) {
+     int w = 0, h = 0, c = 0;
+     if (!image_header(data, len, max_pixels, w, h, c, err)) return false;
+diff --git a/src/vision/vision_kernels.cu b/src/vision/vision_kernels.cu
+index 5498d62..7ab4634 100644
+--- a/src/vision/vision_kernels.cu
++++ b/src/vision/vision_kernels.cu
+@@ -542,4 +542,101 @@ void launch_pool_finish(const float* x, const float* bias, const float* scale, _
+     if (m > 0) pool_finish_k<<<blocks(m, 4), 128, 0, s>>>(x, bias, scale, y, m, k, eps);
+ }
+ 
++namespace {
++
++__device__ __forceinline__ float sample_raw_channel(const uint8_t* raw, int w, int h, int stride, int bpp,
++                                                    int r_idx, int g_idx, int b_idx, bool bottom_up,
++                                                    int x, int y, int c) {
++    x = x < 0 ? 0 : (x >= w ? w - 1 : x);
++    y = y < 0 ? 0 : (y >= h ? h - 1 : y);
++    const int sy = bottom_up ? (h - 1 - y) : y;
++    const int ch = c == 0 ? r_idx : (c == 1 ? g_idx : b_idx);
++    return (float) raw[(size_t) sy * (size_t) stride + (size_t) x * (size_t) bpp + (size_t) ch];
++}
++
++__device__ __forceinline__ float area_sample_raw(const uint8_t* raw, int src_w, int src_h, int stride, int bpp,
++                                                 int r_idx, int g_idx, int b_idx, bool bottom_up,
++                                                 int dst_w, int dst_h, int dx, int dy, int c) {
++    dx = dx < 0 ? 0 : (dx >= dst_w ? dst_w - 1 : dx);
++    dy = dy < 0 ? 0 : (dy >= dst_h ? dst_h - 1 : dy);
++    const float sx0 = (float) dx * (float) src_w / (float) dst_w;
++    const float sx1 = (float) (dx + 1) * (float) src_w / (float) dst_w;
++    const float sy0 = (float) dy * (float) src_h / (float) dst_h;
++    const float sy1 = (float) (dy + 1) * (float) src_h / (float) dst_h;
++    const int x0 = max(0, (int) floorf(sx0));
++    const int x1 = min(src_w, max(x0 + 1, (int) ceilf(sx1)));
++    const int y0 = max(0, (int) floorf(sy0));
++    const int y1 = min(src_h, max(y0 + 1, (int) ceilf(sy1)));
++    float sum = 0.0f, wsum = 0.0f;
++    for (int y = y0; y < y1; ++y) {
++        const float wy = fminf(sy1, (float) (y + 1)) - fmaxf(sy0, (float) y);
++        const float eff_wy = wy > 0.0f ? wy : 1.0f;
++        for (int x = x0; x < x1; ++x) {
++            const float wx = fminf(sx1, (float) (x + 1)) - fmaxf(sx0, (float) x);
++            const float weight = eff_wy * (wx > 0.0f ? wx : 1.0f);
++            sum += weight * sample_raw_channel(raw, src_w, src_h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, x, y, c);
++            wsum += weight;
++        }
++    }
++    return wsum > 0.0f ? sum / wsum : 0.0f;
++}
++
++__global__ void qwen4_patch_rows_k(const uint8_t* raw, int w, int h, int stride, int bpp,
++                                   int r_idx, int g_idx, int b_idx, bool bottom_up, int gx, float* patches) {
++    constexpr int P = 16, PP = P * P;
++    const int t = blockIdx.x;
++    int py, px;
++    pool_pos(t, gx, 2, py, px);
++    float* dst = patches + (size_t) t * 3 * PP;
++    for (int j = threadIdx.x; j < 3 * PP; j += blockDim.x) {
++        const int c = j / PP, rem = j % PP;
++        const int X = px * P + rem % P;
++        const int Y = py * P + rem / P;
++        const int sy = bottom_up ? (h - 1 - Y) : Y;
++        const int ch = c == 0 ? r_idx : (c == 1 ? g_idx : b_idx);
++        const float v = (float) raw[(size_t) sy * (size_t) stride + (size_t) X * (size_t) bpp + (size_t) ch];
++        dst[j] = (v - 127.5f) * (1.0f / 127.5f);
++    }
++}
++
++__global__ void qwen4_resize_patch_rows_k(const uint8_t* raw, int src_w, int src_h, int stride, int bpp,
++                                          int r_idx, int g_idx, int b_idx, bool bottom_up,
++                                          int dst_w, int dst_h, int gx, float unsharp_amount, float* patches) {
++    constexpr int P = 16, PP = P * P;
++    const int t = blockIdx.x;
++    int py, px;
++    pool_pos(t, gx, 2, py, px);
++    float* dst = patches + (size_t) t * 3 * PP;
++    for (int j = threadIdx.x; j < 3 * PP; j += blockDim.x) {
++        const int c = j / PP, rem = j % PP;
++        const int dx = px * P + rem % P;
++        const int dy = py * P + rem / P;
++        float v = area_sample_raw(raw, src_w, src_h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, dst_w, dst_h, dx, dy, c);
++        if (unsharp_amount > 0.0f) {
++            const float n0 = area_sample_raw(raw, src_w, src_h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, dst_w, dst_h, dx - 1, dy, c);
++            const float n1 = area_sample_raw(raw, src_w, src_h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, dst_w, dst_h, dx + 1, dy, c);
++            const float n2 = area_sample_raw(raw, src_w, src_h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, dst_w, dst_h, dx, dy - 1, c);
++            const float n3 = area_sample_raw(raw, src_w, src_h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, dst_w, dst_h, dx, dy + 1, c);
++            const float blur = 0.25f * (n0 + n1 + n2 + n3);
++            v = fminf(255.0f, fmaxf(0.0f, v + unsharp_amount * (v - blur)));
++        }
++        dst[j] = (v - 127.5f) * (1.0f / 127.5f);
++    }
++}
++
++}  // namespace
++
++void launch_qwen4_patch_rows(const uint8_t* raw, int w, int h, int stride, int bpp, int r_idx, int g_idx, int b_idx,
++                             bool bottom_up, int gx, float* patches, int n, cudaStream_t s) {
++    if (n > 0) qwen4_patch_rows_k<<<n, 256, 0, s>>>(raw, w, h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, gx, patches);
++}
++
++void launch_qwen4_resize_patch_rows(const uint8_t* raw, int src_w, int src_h, int stride, int bpp, int r_idx,
++                                    int g_idx, int b_idx, bool bottom_up, int dst_w, int dst_h, int gx,
++                                    float unsharp_amount, float* patches, int n, cudaStream_t s) {
++    if (n > 0)
++        qwen4_resize_patch_rows_k<<<n, 256, 0, s>>>(raw, src_w, src_h, stride, bpp, r_idx, g_idx, b_idx, bottom_up,
++                                                    dst_w, dst_h, gx, unsharp_amount, patches);
++}
++
+ }  // namespace basalt::vision
+diff --git a/src/vision/vision_kernels.cuh b/src/vision/vision_kernels.cuh
+index 7f0f2ef..7934472 100644
+--- a/src/vision/vision_kernels.cuh
++++ b/src/vision/vision_kernels.cuh
+@@ -107,4 +107,11 @@ void launch_gelu_gate(const float* g, __nv_bfloat16* y, int n, int f, cudaStream
+ void launch_pool_finish(const float* x, const float* bias, const float* scale, __nv_bfloat16* y, int m, int k, float eps,
+                         cudaStream_t s);
+ 
++// Fused raw-pixel -> Qwen4 2x2 merge-order 16x16 fp32 patch rows (zero-stbi, zero-CPU-copy fast path).
++void launch_qwen4_patch_rows(const uint8_t* raw, int w, int h, int stride, int bpp, int r_idx, int g_idx, int b_idx,
++                             bool bottom_up, int gx, float* patches, int n, cudaStream_t s);
++void launch_qwen4_resize_patch_rows(const uint8_t* raw, int src_w, int src_h, int stride, int bpp, int r_idx,
++                                    int g_idx, int b_idx, bool bottom_up, int dst_w, int dst_h, int gx,
++                                    float unsharp_amount, float* patches, int n, cudaStream_t s);
++
+ }  // namespace basalt::vision

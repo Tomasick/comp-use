@@ -1,0 +1,496 @@
+# Patch 0003: Zero-disk ENCM mem-only path, mmap/shm inputs, and media:// handles
+# Base: jesdga95/basalt @ 65ab75e (MIT License)
+
+diff --git a/serve/engine/media_file.py b/serve/engine/media_file.py
+index 3f25644..68a6d37 100644
+--- a/serve/engine/media_file.py
++++ b/serve/engine/media_file.py
+@@ -133,6 +133,17 @@ def _unlink_quietly(path: Path) -> None:
+         pass
+ 
+ 
++class DirectImageRef(NamedTuple):
++    """Reference to an image read directly by the C++ engine (`ENCM <source> -` or an existing `media://` handle)."""
++    source: str
++    kind: str       # "path", "shm", or "handle"
++    key: str
++    size: int = 0
++
++    def __len__(self) -> int:
++        return self.size
++
++
+ class VideoRows(NamedTuple):
+     """An encoded video: `groups` records of `rows` rows each, and each group's time in seconds."""
+     groups: int
+diff --git a/serve/engine/vision.py b/serve/engine/vision.py
+index dcc06b0..4c4b6b5 100644
+--- a/serve/engine/vision.py
++++ b/serve/engine/vision.py
+@@ -15,7 +15,7 @@ from pathlib import Path
+ 
+ from serve.engine import lifeline, vision_debug as debug
+ from serve.engine.image_source import VIDEO, ImageSources, load_image
+-from serve.engine.media_file import (DataUriHashCache, Media, MediaFile, MediaManifest, ReadMedia, VideoRows,
++from serve.engine.media_file import (DataUriHashCache, DirectImageRef, Media, MediaFile, MediaManifest, ReadMedia, VideoRows,
+                                      _unlink_quietly, enc_path as _enc_path, image_keys, note_image_keys, read_cached_raw,
+                                      trim_raw_keys, video_rows)
+ from serve.engine.vision_env import (GPU_MODES, VISION_MODES, VISION_USAGE, check_gpu, child_env, engine_args,
+@@ -158,6 +158,11 @@ def _vision_dir(exe=None) -> Path:
+         directory = _labeled_dir()
+         if directory is not None:
+             return directory
++    if os.name == "posix" and os.path.isdir("/dev/shm"):
++        try:
++            return Path(tempfile.mkdtemp(prefix="basalt-vision-", dir="/dev/shm"))
++        except OSError:
++            pass
+     return Path(tempfile.mkdtemp(prefix="basalt-vision-"))
+ 
+ 
+@@ -483,7 +488,7 @@ class Vision:
+         if getattr(self, "in_engine", False):
+             with self.lock:
+                 by_blob = {id(blob): self._media_handles.get(k) for k, blob in self._verified_blobs.items()}
+-                handles = [by_blob.get(id(blob)) for blob in blobs]
++                handles = [self._media_handles.get(m.key) or by_blob.get(id(m.blob)) for m in media]
+         combined = self._ensure_workdir() / f"req-{uuid.uuid4().hex[:12]}.sve"
+         try:
+             with open(combined, "wb") as f:
+@@ -503,6 +508,15 @@ class Vision:
+                     for key, handle in list(self._media_handles.items()):
+                         if handle in stale:
+                             del self._media_handles[key]
++                    direct = getattr(self, "_direct_handles", None)
++                    if direct is not None:
++                        for key, handle in list(direct.items()):
++                            if handle in stale:
++                                del direct[key]
++                    hinfo = getattr(self, "_handle_info", None)
++                    if hinfo is not None:
++                        for handle in stale:
++                            hinfo.pop(handle, None)
+             return MediaManifest(combined, blobs, invalidate)
+         return combined
+ 
+@@ -740,6 +754,8 @@ class EngineVision(Vision):
+         self.media_cache = bool(cfg.get("media_cache", False))
+         self._verified_blobs: dict[str, bytes] = {}
+         self._media_handles: dict[str, str] = {}
++        self._handle_info: dict[str, tuple[int, tuple[int, int] | None]] = {}
++        self._direct_handles: dict[str, str] = {}
+         self.pinned: dict[str, int] = {}
+         self.videos: dict[str, VideoRows] = {}
+         self.raw_keys: dict[str, str] = {}
+@@ -750,9 +766,107 @@ class EngineVision(Vision):
+     def attach(self, engine) -> None:
+         with self.lock:
+             self._media_handles.clear()
++            self._handle_info.clear()
++            self._direct_handles.clear()
+             self.seen.clear()
+             self.engine = engine
+ 
++    def _mem_only_enabled(self) -> bool:
++        return bool(self.media_cache) and getattr(self.engine, "info", {}).get("media_mem_only") == 1
++
++    def _try_direct_ref(self, source, allowed: ImageSources | None) -> DirectImageRef | None:
++        if not isinstance(source, str) or not source:
++            return None
++        if source.startswith("media://"):
++            handle = source[8:].strip()
++            with self.lock:
++                if handle not in self._handle_info:
++                    raise ValueError(f"media_handle_expired: {handle}")
++            return DirectImageRef(source, "handle", handle, 0)
++        if not self._mem_only_enabled():
++            return None
++        local = allowed is not None and allowed.local
++        if source.startswith("shm://"):
++            if not local:
++                return None
++            return DirectImageRef(source, "shm", f"shm:{uuid.uuid4().hex[:12]}", 0)
++        low = source[:32].lower()
++        if not local or low.startswith(("data:", "http://", "https://")):
++            return None
++        path_text = source[7:] if low.startswith("file://") else source
++        if not path_text.lower().endswith(".bmp"):
++            return None
++        try:
++            st = os.stat(path_text)
++        except OSError:
++            return None
++        if not os.path.isfile(path_text) or st.st_size <= 0 or st.st_size > IMAGE_REQUEST_BYTES:
++            return None
++        resolved = os.path.abspath(path_text)
++        return DirectImageRef(resolved, "path", f"p:{resolved}:{st.st_mtime_ns}:{st.st_size}", st.st_size)
++
++    def read(self, sources: list, allowed: ImageSources | None = None) -> list:
++        """Read images, returning zero-copy `DirectImageRef` items for `media://`, `shm://`, and local `.bmp` files
++        when the engine advertises `media_mem_only=1`."""
++        direct: dict[int, DirectImageRef] = {}
++        raw_indices: list[int] = []
++        raw_sources: list = []
++        for idx, source in enumerate(sources):
++            ref = self._try_direct_ref(source, allowed)
++            if ref is not None:
++                direct[idx] = ref
++            else:
++                raw_indices.append(idx)
++                raw_sources.append(source)
++        if not direct:
++            return super().read(sources, allowed)
++        out: list = [None] * len(sources)
++        for idx, ref in direct.items():
++            out[idx] = ref
++        if raw_sources:
++            for idx, data in zip(raw_indices, super().read(raw_sources, allowed)):
++                out[idx] = data
++        return out
++
++    def _encode_direct_refs(self, refs: list[DirectImageRef]) -> list[Media]:
++        """Encode or resolve `DirectImageRef` items strictly in engine memory via `ENCM <src> -`."""
++        results: dict[str, Media] = {}
++        todo: list[DirectImageRef] = []
++        with self.lock:
++            for ref in refs:
++                if ref.key in results:
++                    continue
++                if ref.kind == "handle":
++                    info = self._handle_info.get(ref.key)
++                    if info is None:
++                        raise ValueError(f"media_handle_expired: {ref.key}")
++                    tokens, fit = info
++                    self._media_handles[ref.key] = ref.key
++                    results[ref.key] = Media(ref.key, ref.key, tokens, b"", fit, ref.key)
++                    continue
++                cached_handle = self._direct_handles.get(ref.key) if ref.kind == "path" else None
++                if cached_handle is not None and cached_handle in self._handle_info:
++                    tokens, fit = self._handle_info[cached_handle]
++                    self._media_handles[ref.key] = cached_handle
++                    results[ref.key] = debug.hit(Media(ref.key, ref.key, tokens, b"", fit, cached_handle))
++                    continue
++                todo.append(ref)
++            if todo:
++                jobs = [(ref.source, "-") for ref in todo]
++                lines = self.engine.encode_images(jobs, register=True)
++                for ref, line in zip(todo, lines):
++                    info = debug.encoded(line)
++                    handle = next((w[6:] for w in line.split() if w.startswith("media=")), None)
++                    if not handle:
++                        raise ValueError("the engine did not return a media handle for in-memory encoding")
++                    self._media_handles[ref.key] = handle
++                    self._handle_info[handle] = (info.tokens, info.fit)
++                    if ref.kind == "path":
++                        self._direct_handles[ref.key] = handle
++                    results[ref.key] = Media(ref.key, ref.key, info.tokens, b"", info.fit, handle)
++                    debug.note(info)
++        return [results[ref.key] for ref in refs]
++
+     def video_state(self):
+         """Whether the engine's encoder reads video, from its start lines; None before the engine has run."""
+         return getattr(self.engine, "video", None)
+@@ -774,9 +888,19 @@ class EngineVision(Vision):
+         """Shutdown: the work folder goes with the embeddings cached in it."""
+         self._close_workdir()
+ 
+-    def _encode_pinned(self, images: list[bytes], pins: list[str], need: set = frozenset()) -> list[Media]:
++    def _encode_pinned(self, images: list, pins: list[str], need: set = frozenset()) -> list[Media]:
+         """Every image whose rows the request has to carry and that is not cached goes to the engine in one ENC, so it
+         borrows its slots once."""
++        if images and all(isinstance(x, DirectImageRef) for x in images):
++            return self._encode_direct_refs(images)
++        if any(isinstance(x, DirectImageRef) for x in images):
++            out: list[Media] = []
++            for i, item in enumerate(images):
++                if isinstance(item, DirectImageRef):
++                    out.extend(self._encode_direct_refs([item]))
++                else:
++                    out.extend(self._encode_pinned([item], pins, {0} if i in need else frozenset()))
++            return out
+         keys, datas = [], {}                              # each key is pinned where it is known; datas[k] hashes to k
+         parsed = {}
+         named = {}                                        # index -> an image sent by its name
+diff --git a/serve/tests/test_request_shapes.py b/serve/tests/test_request_shapes.py
+index 8db5c5a..05aa960 100644
+--- a/serve/tests/test_request_shapes.py
++++ b/serve/tests/test_request_shapes.py
+@@ -479,5 +479,5 @@ class GpuChoice(unittest.TestCase):
+                             ("2", "2"), (1, "1"), ("01", "1")):
+             self.assertEqual(vision_mode(given), want)
+         for bad in (True, False, "true", "false", "gpu", "on", "peer", "-1", "1.5", "٢", "²"):
+-            with self.assertRaisesRegex(ValueError, "vision: use one of off, dynamic, cpu or a GPU number"):
++            with self.assertRaisesRegex(ValueError, "vision: use one of off, dynamic, resident, cpu or a GPU number"):
+                 vision_mode(bad)
+diff --git a/src/program/serve/media_cache.hpp b/src/program/serve/media_cache.hpp
+index 8e860b7..6e0092c 100644
+--- a/src/program/serve/media_cache.hpp
++++ b/src/program/serve/media_cache.hpp
+@@ -21,7 +21,7 @@ class MediaCache {
+     uint64_t serial_ = 0;
+     std::string epoch_;
+ public:
+-    explicit MediaCache(size_t budget = 256ull << 20) : budget_(budget) {}
++    explicit MediaCache(size_t budget = 512ull << 20) : budget_(budget) {}
+ 
+     std::string put(Block block) {
+         const size_t bytes = block.rows->size() * sizeof(float);
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index d17291c..06afa5f 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -149,7 +149,8 @@ int SessionRuntime::init_after_input() {
+     const bool yield_media = prefill_yields_media(sessions_[0]->prefill_yieldable(), o.batch, o.prompt_cache,
+                                                   sessions_[0]->prefill_window_rows(), sessions_[0]->prefill_alone_rows());
+     std::printf("INFO %s%s\n", (identity_words() + sessions_[0]->info_words()).c_str(),
+-                yield_media ? " prefill_yield_media=1 media_cache=1 media_references=1" : " media_cache=1 media_references=1");
++                yield_media ? " prefill_yield_media=1 media_cache=1 media_references=1 media_mem_only=1 media_shm=1"
++                            : " media_cache=1 media_references=1 media_mem_only=1 media_shm=1");
+     kv_ceiling_note();
+     std::printf("READY %lld stop\n", (long long) o.max_context);
+     std::fflush(stdout);
+diff --git a/src/program/serve/session_swap.cpp b/src/program/serve/session_swap.cpp
+index d4d7d4f..c3af98c 100644
+--- a/src/program/serve/session_swap.cpp
++++ b/src/program/serve/session_swap.cpp
+@@ -9,14 +9,121 @@
+ #include <filesystem>
+ #include <iomanip>
+ #include <sstream>
++#if defined(_WIN32)
++#include <windows.h>
++#else
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
+ 
+ namespace basalt::program::serve {
+ 
+ constexpr size_t kImagesAhead = 32;   // the pictures read ahead for encode_images
+ 
++// Zero-copy read view over a local file (`mmap` on POSIX) or shared-memory segment (`shm://<name>`).
++// Falls back to an owned `std::vector<uint8_t>` for Windows regular files or non-mmapable descriptors.
++struct MappedBytes {
++    const uint8_t* data = nullptr;
++    size_t size = 0;
++    std::vector<uint8_t> fallback;
++#if defined(_WIN32)
++    HANDLE mapping = nullptr;
++    const void* view = nullptr;
++#else
++    void* map = nullptr;
++    size_t map_len = 0;
++#endif
++
++    MappedBytes() = default;
++    MappedBytes(const MappedBytes&) = delete;
++    MappedBytes& operator=(const MappedBytes&) = delete;
++    ~MappedBytes() { release(); }
++
++    void release() {
++#if defined(_WIN32)
++        if (view != nullptr) { UnmapViewOfFile(view); view = nullptr; }
++        if (mapping != nullptr) { CloseHandle(mapping); mapping = nullptr; }
++#else
++        if (map != nullptr && map_len > 0) { munmap(map, map_len); map = nullptr; map_len = 0; }
++#endif
++        data = nullptr;
++        size = 0;
++        fallback.clear();
++    }
++
++    bool open(const std::string& path) {
++        release();
++        if (path.rfind("shm://", 0) == 0) {
++            const std::string name = path.substr(6);
++            if (name.empty() || name.find('/') != std::string::npos || name.find('\\') != std::string::npos) return false;
++#if defined(_WIN32)
++            const std::wstring wname(name.begin(), name.end());
++            mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, wname.c_str());
++            if (mapping == nullptr) return false;
++            view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
++            if (view == nullptr) { release(); return false; }
++            MEMORY_BASIC_INFORMATION mbi{};
++            if (VirtualQuery(view, &mbi, sizeof mbi) == 0 || mbi.RegionSize == 0) { release(); return false; }
++            data = static_cast<const uint8_t*>(view);
++            size = static_cast<size_t>(mbi.RegionSize);
++            return true;
++#else
++            const std::string shm_name = "/" + name;
++            const int fd = shm_open(shm_name.c_str(), O_RDONLY, 0);
++            if (fd < 0) return false;
++            struct stat st{};
++            const bool ok = fstat(fd, &st) == 0 && st.st_size > 0;
++            if (ok) {
++                void* p = mmap(nullptr, (size_t) st.st_size, PROT_READ, MAP_SHARED, fd, 0);
++                if (p != MAP_FAILED) {
++                    map = p;
++                    map_len = (size_t) st.st_size;
++                    data = static_cast<const uint8_t*>(p);
++                    size = map_len;
++                }
++            }
++            close(fd);
++            return data != nullptr;
++#endif
++        }
++#if !defined(_WIN32)
++        const int fd = ::open(path.c_str(), O_RDONLY);
++        if (fd >= 0) {
++            struct stat st{};
++            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
++                void* p = mmap(nullptr, (size_t) st.st_size, PROT_READ, MAP_SHARED, fd, 0);
++                close(fd);
++                if (p != MAP_FAILED) {
++                    map = p;
++                    map_len = (size_t) st.st_size;
++                    data = static_cast<const uint8_t*>(p);
++                    size = map_len;
++                    return true;
++                }
++            } else {
++                close(fd);
++            }
++        }
++#endif
++        if (std::FILE* fi = basalt::platform::open_file_utf8(path, "rb")) {
++            uint8_t buf[16384];
++            for (size_t got = 0; (got = std::fread(buf, 1, sizeof buf, fi)) > 0;)
++                fallback.insert(fallback.end(), buf, buf + got);
++            std::fclose(fi);
++        }
++        if (fallback.empty()) return false;
++        data = fallback.data();
++        size = fallback.size();
++        return true;
++    }
++};
++
+ // The second read may move ahead of the first write only for distinct files. A different spelling or a link can
+ // name the same file. Unknown paths (including a not-yet-created input) keep the serial read-after-write order.
+ static bool independent_image_input(const std::string& output, const std::string& input) {
++    if (output == "-") return input.rfind("shm://", 0) != 0;
+     if (output == input) return false;
+     namespace fs = std::filesystem;
+     std::error_code ec;
+@@ -407,14 +514,8 @@ void SessionRuntime::enc_command(const std::string& cmd) {
+             words.push_back(word);
+         }
+         if (words.empty() || words.size() % 2 != 0) fail = usage;
+-        const auto read_image = [&](size_t i, std::vector<uint8_t>& bytes) {
+-            if (std::FILE* fi = basalt::platform::open_file_utf8(words[i], "rb")) {
+-                uint8_t buf[16384];
+-                for (size_t got = 0; (got = std::fread(buf, 1, sizeof buf, fi)) > 0;)
+-                    bytes.insert(bytes.end(), buf, buf + got);
+-                std::fclose(fi);
+-            }
+-            return !bytes.empty();
++        const auto read_image_mapped = [&](size_t i, MappedBytes& mapped) {
++            return mapped.open(words[i]);
+         };
+         const auto finish_image = [&](size_t i, basalt::model::ImageEncoding image, Clock::time_point start) {
+             basalt::core::progress_beat();   // pictures encoded together come back one by one
+@@ -423,11 +524,14 @@ void SessionRuntime::enc_command(const std::string& cmd) {
+             if (basalt::core::diagnostics().decode_timing)
+                 basalt::log::info("basalt serve", "image %zu/%zu: grid %dx%d, %d rows, encoder %d ms",
+                                   i / 2 + 1, words.size() / 2, image.grid.nx, image.grid.ny, image.n_rows, elapsed());
+-            std::FILE* fo = basalt::platform::open_file_utf8(words[i + 1], "wb");
+-            const int we = errno;                           // the code from the failed open, before write_record/fclose touch it
+-            const bool ok = fo && write_record(fo, image.rows, image.n_rows, image.grid);
+-            if (fo) std::fclose(fo);
+-            if (!ok) { fail = "cannot write " + words[i + 1] + (fo ? "" : " (errno " + std::to_string(we) + ")"); return; }
++            const bool mem_only = retain && words[i + 1] == "-";
++            if (!mem_only) {
++                std::FILE* fo = basalt::platform::open_file_utf8(words[i + 1], "wb");
++                const int we = errno;                       // the code from the failed open, before write_record/fclose touch it
++                const bool ok = fo && write_record(fo, image.rows, image.n_rows, image.grid);
++                if (fo) std::fclose(fo);
++                if (!ok) { fail = "cannot write " + words[i + 1] + (fo ? "" : " (errno " + std::to_string(we) + ")"); return; }
++            }
+             std::string handle;
+             if (retain) {
+                 Block block;
+@@ -438,6 +542,7 @@ void SessionRuntime::enc_command(const std::string& cmd) {
+                 block.hash = fnv1a(image.rows.data(), image.rows.size() * sizeof(float), block.hash);
+                 block.rows = std::make_shared<const std::vector<float>>(std::move(image.rows));
+                 handle = media_cache.put(std::move(block));
++                if (mem_only && handle.empty()) { fail = "media cache budget exceeded for in-memory image"; return; }
+             }
+             const std::string fit = image.grid.w > 0 && image.grid.h > 0
+                 ? " fit=" + std::to_string(image.grid.w) + "x" + std::to_string(image.grid.h) : "";
+@@ -447,21 +552,21 @@ void SessionRuntime::enc_command(const std::string& cmd) {
+         };
+         for (size_t i = 0; i + 1 < words.size() && fail.empty();) {
+             basalt::core::progress_beat();
+-            std::vector<uint8_t> first_bytes;
+-            if (!read_image(i, first_bytes)) { fail = "cannot read the image " + words[i]; break; }
++            MappedBytes first_mapped;
++            if (!read_image_mapped(i, first_mapped)) { fail = "cannot read the image " + words[i]; break; }
+             if (i + 3 < words.size() && session().batches_images()) {
+                 // A picture is read ahead while the output before it does not exist yet, so its file cannot be that output.
+                 std::vector<std::vector<uint8_t>> files;
+-                files.push_back(std::move(first_bytes));
++                files.emplace_back(first_mapped.data, first_mapped.data + first_mapped.size);
+                 std::error_code ec;
+                 for (size_t j = i + 2; j + 1 < words.size() && files.size() < kImagesAhead; j += 2) {
+                     const std::string& out = words[j - 1];
+-                    if (std::filesystem::exists(std::filesystem::path{std::u8string(out.begin(), out.end())}, ec) || ec) break;
++                    if (out != "-" && (std::filesystem::exists(std::filesystem::path{std::u8string(out.begin(), out.end())}, ec) || ec)) break;
+                     const std::string& in = words[j];
+                     if (!std::filesystem::is_regular_file(std::filesystem::path{std::u8string(in.begin(), in.end())}, ec)) break;
+-                    std::vector<uint8_t> bytes;
+-                    if (!read_image(j, bytes)) break;   // reported when its turn comes, after the pictures before it
+-                    files.push_back(std::move(bytes));
++                    MappedBytes next_mapped;
++                    if (!read_image_mapped(j, next_mapped)) break;   // reported when its turn comes, after the pictures before it
++                    files.emplace_back(next_mapped.data, next_mapped.data + next_mapped.size);
+                 }
+                 if (files.size() > 1) {
+                     auto start = Clock::now();
+@@ -476,18 +581,17 @@ void SessionRuntime::enc_command(const std::string& cmd) {
+                     i += files.size() * 2;
+                     continue;
+                 }
+-                first_bytes = std::move(files.front());
+             }
+             const auto te = Clock::now();
+             basalt::model::ImageEncoding first;
+             // An output reused as the next input must be written before that input is read.
+             if (i + 3 < words.size() && session().pairs_images() && independent_image_input(words[i + 1], words[i + 2])) {
+-                std::vector<uint8_t> second_bytes;
+-                if (!read_image(i + 2, second_bytes)) {
++                MappedBytes second_mapped;
++                if (!read_image_mapped(i + 2, second_mapped)) {
+                     // No pair was offered. Preserve stock serial side effects for the valid first image before reporting
+                     // the missing/empty second input.
+                     const basalt::model::Result one = basalt::model::encode_image_serial(
+-                        session(), {first_bytes.data(), first_bytes.size()}, first);
++                        session(), {first_mapped.data, first_mapped.size}, first);
+                     if (!one.ok()) fail = one.message.empty() ? "image encoding failed" : one.message;
+                     else finish_image(i, std::move(first), te);
+                     if (fail.empty()) fail = "cannot read the image " + words[i + 2];
+@@ -495,11 +599,11 @@ void SessionRuntime::enc_command(const std::string& cmd) {
+                 }
+                 basalt::model::ImageEncoding second;
+                 basalt::model::Result er = basalt::model::try_encode_image_pair(
+-                    session(), {first_bytes.data(), first_bytes.size()}, {second_bytes.data(), second_bytes.size()}, first, second);
++                    session(), {first_mapped.data, first_mapped.size}, {second_mapped.data, second_mapped.size}, first, second);
+                 if (er.status == basalt::model::Status::NotImplemented) {
+                     auto serial_start = Clock::now();
+                     er = basalt::model::encode_image_pair_serial(
+-                        session(), {first_bytes.data(), first_bytes.size()}, {second_bytes.data(), second_bytes.size()},
++                        session(), {first_mapped.data, first_mapped.size}, {second_mapped.data, second_mapped.size},
+                         [&](int n, basalt::model::ImageEncoding image) {
+                             finish_image(i + (size_t) n * 2, std::move(image), serial_start);
+                             serial_start = Clock::now();
+@@ -515,7 +619,7 @@ void SessionRuntime::enc_command(const std::string& cmd) {
+                 i += 4;
+             } else {
+                 const basalt::model::Result er = basalt::model::encode_image_serial(
+-                    session(), {first_bytes.data(), first_bytes.size()}, first);
++                    session(), {first_mapped.data, first_mapped.size}, first);
+                 if (!er.ok()) { fail = er.message.empty() ? "image encoding failed" : er.message; break; }
+                 finish_image(i, std::move(first), te);
+                 i += 2;

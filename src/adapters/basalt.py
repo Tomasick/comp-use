@@ -50,7 +50,6 @@ class BasaltClient:
         self._http = session
         self._owns_http = session is None
         self._think_close_token_id: int | None = None
-        self._supports_preencode: bool = True
 
     @property
     def think_close_token_id(self) -> int | None:
@@ -153,8 +152,8 @@ class BasaltClient:
         cancel_event: asyncio.Event | None = None,
         timeout_s: float = 10.0,
     ) -> PreencodedMedia | None:
-        """Best-effort eager `POST /v1/vision/encode` call to warm Basalt's `MediaCache`."""
-        if not self._supports_preencode or not image_path:
+        """Eager `POST /v1/vision/encode` call to warm patched Basalt's `MediaCache`."""
+        if not image_path:
             return None
         if cancel_event is not None and cancel_event.is_set():
             return None
@@ -167,8 +166,12 @@ class BasaltClient:
                 timeout=aiohttp.ClientTimeout(total=timeout_s),
             ) as resp:
                 if resp.status in (404, 405, 501):
-                    self._supports_preencode = False
-                    return None
+                    raise BasaltError(
+                        f"Basalt answered {resp.status} for POST /v1/vision/encode — "
+                        "comp-use requires patched Basalt "
+                        "(apply basalt/patches/ — see basalt/PATCHES.md)",
+                        status=resp.status,
+                    )
                 if resp.status != 200:
                     return None
                 return parse_preencode_response(await resp.json())

@@ -7,7 +7,7 @@ import unittest
 from typing import Any
 
 from adapters.basalt import BasaltClient
-from adapters.basalt_proto import PreencodedMedia, parse_preencode_response
+from adapters.basalt_proto import BasaltError, PreencodedMedia, parse_preencode_response
 
 
 class _FakeResp:
@@ -49,7 +49,7 @@ class TestBasaltPreencode(unittest.TestCase):
         self.assertIsNone(parse_preencode_response({"media_handle": "x", "tokens": 0}))
         self.assertIsNone(parse_preencode_response("not-a-dict"))
 
-    def test_preencode_image_success_and_404_disables(self) -> None:
+    def test_preencode_image_success_and_rejects_unpatched_404(self) -> None:
         async def _run() -> None:
             fake = _FakeSession(
                 [
@@ -58,15 +58,14 @@ class TestBasaltPreencode(unittest.TestCase):
                 ]
             )
             client = BasaltClient("http://127.0.0.1:8080", "qwen4", session=fake)  # type: ignore[arg-type]
-            first = await client.preencode_image("frames/frame_0.bmp")
+            first = await client.preencode_image("frames/frame_0.cshm")
             self.assertEqual(first, PreencodedMedia("h-42", 1296, 24.0, None))
             self.assertTrue(fake.calls[0][0].endswith("/v1/vision/encode"))
 
-            second = await client.preencode_image("frames/frame_1.bmp")
-            self.assertIsNone(second)
-            # Subsequent call skips HTTP entirely once endpoint is known missing.
-            third = await client.preencode_image("frames/frame_2.bmp")
-            self.assertIsNone(third)
+            with self.assertRaises(BasaltError) as ctx:
+                await client.preencode_image("frames/frame_1.cshm")
+            self.assertEqual(ctx.exception.status, 404)
+            self.assertIn("basalt/patches", str(ctx.exception))
             self.assertEqual(len(fake.calls), 2)
 
         asyncio.run(_run())

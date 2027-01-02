@@ -1,0 +1,410 @@
+# Patch 0001: --prefill-route-prior for continuation prefill
+# Base: jesdga95/basalt @ 65ab75e (MIT License)
+
+diff --git a/data/flags.toml b/data/flags.toml
+index 6552b46..bb0bd52 100644
+--- a/data/flags.toml
++++ b/data/flags.toml
+@@ -376,6 +376,9 @@ adapt-decay.doc = {type = "number", default = "0.85 (0.7 with `gpu-mode split`)"
+ prefill-cpu-share.flag = {value = "F", type = "f64", default = 0.6, models = ["qwen4exp"]}
+ prefill-cpu-share.help = "share of the streamed prompt experts the CPU computes, 0 to 1 (default\n0.6; 0 = the GPU streams them all).  Fixed, so the output is the same\nfrom run to run; a weaker CPU may prefer a lower value"
+ prefill-cpu-share.doc = {type = "0 to 1", default = "0.6", text = "Qwen3.8-Flash-Next and Qwen4-35B-A3B. Share of streamed prompt experts the CPU computes. Fixed, so output is the same run to run."}
++prefill-route-prior.flag = {value = "LAMBDA", type = "f64", default = 0.0, models = ["qwen4exp"]}
++prefill-route-prior.help = "prompt routing logit bonus for VRAM-resident experts (0 = exact; only\napplied on continuation chunks p0 > 0 outside stream-all mode)"
++prefill-route-prior.doc = {type = "number", default = "0.0", text = "Qwen4-35B-A3B. Logit bonus added to VRAM-resident experts during non-stream-all continuation prefill (p0 > 0)."}
+ adapt-swaps.flag = {value = "N", type = "int", default = 96, models = ["qwen4exp"]}
+ adapt-swaps.help = "most experts a round swaps into the main GPU (default {default}; 0 = off). On a\nserver without a layer split, a round after one that found twice as many\nmisses swaps four times as many, and the RAM copy keeps 4 N free places"
+ adapt-swaps.doc = {type = "integer", default = "96 (`0` = off)", text = "Qwen3.8-Flash-Next and Qwen4-35B-A3B. Most experts one round swaps into the main GPU. [adaptive](adaptive.md)"}
+diff --git a/docs/configuration/basalt_config.schema.json b/docs/configuration/basalt_config.schema.json
+index ed3bbb8..58fa652 100644
+--- a/docs/configuration/basalt_config.schema.json
++++ b/docs/configuration/basalt_config.schema.json
+@@ -245,6 +245,7 @@
+     "adapt-every": {"type": ["string", "number"], "description": "Qwen3.8-Flash-Next and Qwen4-35B-A3B. An adaptive round every N windows. [adaptive](adaptive.md)"},
+     "adapt-decay": {"type": ["string", "number"], "description": "Qwen3.8-Flash-Next and Qwen4-35B-A3B. Factor applied to routing counts after each round. [adaptive](adaptive.md)"},
+     "prefill-cpu-share": {"type": ["string", "number"], "description": "Qwen3.8-Flash-Next and Qwen4-35B-A3B. Share of streamed prompt experts the CPU computes. Fixed, so output is the same run to run."},
++    "prefill-route-prior": {"type": ["string", "number"], "description": "Qwen4-35B-A3B. Logit bonus added to VRAM-resident experts during non-stream-all continuation prefill (p0 > 0)."},
+     "adapt-swaps": {"type": ["string", "number"], "description": "Qwen3.8-Flash-Next and Qwen4-35B-A3B. Most experts one round swaps into the main GPU. [adaptive](adaptive.md)"},
+     "peer-adapt-swaps": {"type": ["string", "number"], "description": "Qwen3.8-Flash-Next and Qwen4-35B-A3B. Most experts one round swaps into the peer card."},
+     "pool-workers": {"type": ["string", "number"], "description": "CPU expert pool worker count. Auto when not set: every physical core except the one the host loop spins on (on a hybrid CPU, with --pool-affinity auto: P-cores minus 1 plus the E-cores, or fewer, down to half the E-cores, so that an eighth of the logical CPUs (at least two) stay free; p-cores: P-cores minus 1; on a non-hybrid SMT CPU with neither pool flag set: physical worker cores plus half the SMT siblings, leaving at least 2 logical processors beside the host thread), lowered so the workers and the host thread fit a cgroup CPU quota (container CPU limit). On a hybrid or non-hybrid SMT CPU with neither pool flag set, most models' first decode windows measure that count against the smaller count (half the E-cores on hybrid, physical worker cores on SMT) and keep the faster of the two (within 2%: the smaller); a count between them is not measured."},
+diff --git a/docs/configuration/index.md b/docs/configuration/index.md
+index 20b5020..03fb54a 100644
+--- a/docs/configuration/index.md
++++ b/docs/configuration/index.md
+@@ -217,6 +217,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
+ | --- | --- | --- | --- | --- |
+ | `prefill` | entry or engine | `auto`, `auto:N` (N = 8192, 16384, 32768 or 65536; another N rounds down to one of them, at least 8192), or tokens | `auto` | Flash-Next and Qwen4-35B-A3B. Prompt chunk size. `auto` can shorten the first chunk to overlap n-gram reads. |
+ | `prefill-cpu-share` | entry or engine | 0 to 1 | 0.6 | Qwen3.8-Flash-Next and Qwen4-35B-A3B. Share of streamed prompt experts the CPU computes. Fixed, so output is the same run to run. |
++| `prefill-route-prior` | entry or engine | number | 0.0 | Qwen4-35B-A3B. Logit bonus added to VRAM-resident experts during non-stream-all continuation prefill (p0 > 0). |
+ | `short-read` | entry or engine | tokens | 64 (`0` = off) | Flash-Next only. A fresh part of at most N tokens is read through decode windows. |
+ | `no-prompt-skip` | entry or engine | switch | off | DeepSeek only. Run every row through every layer, the last one up to its attention. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip) |
+ 
+diff --git a/include/basalt/model/flag_defaults.hpp b/include/basalt/model/flag_defaults.hpp
+index 17068bc..d065f21 100644
+--- a/include/basalt/model/flag_defaults.hpp
++++ b/include/basalt/model/flag_defaults.hpp
+@@ -55,6 +55,7 @@ inline constexpr int peer_reserve_mib = 600;
+ inline constexpr int adapt_every = 4;
+ inline constexpr double adapt_decay = 0.7;
+ inline constexpr double prefill_cpu_share = 0.6;
++inline constexpr double prefill_route_prior = 0.0;
+ inline constexpr int adapt_swaps = 96;
+ inline constexpr int peer_adapt_swaps = -1;
+ inline constexpr int pool_workers = 0;
+diff --git a/include/basalt/model/flag_table.inc b/include/basalt/model/flag_table.inc
+index 66dbfa1..a7b5f54 100644
+--- a/include/basalt/model/flag_table.inc
++++ b/include/basalt/model/flag_table.inc
+@@ -1,7 +1,7 @@
+ // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
+ // table preamble 3557 sha256 ae4442590b8ed6369c176ddb799da725c1dfa5fc0ecec55536da84e8ec6db305
+ //
+-// table engine 72339 sha256 32161d6b6c60dda59e8a9fd5c94006c29d5552a369f37fba91788449175a3062
++// table engine 72782 sha256 5c5c11bd3f3bd9e5e7c295a583eb8156d142642777d7f31225ccce142f4fd291
+ //
+ // table server 33403 sha256 0c91de2fb64f07d93c68a5812511e7aefe8513cd0fa1b7183794e77339684359
+ //
+@@ -119,6 +119,7 @@ BASALT_FLAG(ppl_base, "--ppl-base", String, true, false, 0x0, 0x0, 0, "", "", "b
+ BASALT_FLAG(ppl_out, "--ppl-out", String, true, false, 0x0, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(prefill, "--prefill", Custom, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(prefill_cpu_share, "--prefill-cpu-share", F64, false, false, 0x1, 0x0, 0, "", "", "basalt")
++BASALT_FLAG(prefill_route_prior, "--prefill-route-prior", F64, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(prefill_until, "--prefill-until", I64, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(profile, "--profile", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(prompt_cache, "--prompt-cache", Int, true, false, 0x0, 0x7ff, 0, "", "", "basalt")
+diff --git a/include/basalt/models/qwen4exp/options.hpp b/include/basalt/models/qwen4exp/options.hpp
+index 30db701..15990f6 100644
+--- a/include/basalt/models/qwen4exp/options.hpp
++++ b/include/basalt/models/qwen4exp/options.hpp
+@@ -125,6 +125,8 @@ struct Options : CommonOptions {
+     bool adapt_decay_set = false;
+     /// the share of the streamed prompt experts the CPU computes (--prefill-cpu-share)
+     double prefill_cpu_share = model::flag_default::prefill_cpu_share;
++    /// logit bonus for VRAM-resident experts during continuation prefill (--prefill-route-prior)
++    double prefill_route_prior = model::flag_default::prefill_route_prior;
+     /// --diag-fixed-experts: every expert row runs the same way whatever the cards hold: a prompt's on the GPU (the
+     /// missed experts read over PCIe, no CPU share), a window's on the CPU pool (the windows see no expert in VRAM), so
+     /// placements that differ (a split and its reference on one card) compute the same rows
+diff --git a/include/basalt/models/qwen4exp/prefill/kernels.hpp b/include/basalt/models/qwen4exp/prefill/kernels.hpp
+index f0d93c4..01356a7 100644
+--- a/include/basalt/models/qwen4exp/prefill/kernels.hpp
++++ b/include/basalt/models/qwen4exp/prefill/kernels.hpp
+@@ -98,6 +98,13 @@ using kernels::gdn_work_bytes;
+ /// softmax over the n_expert, top-k (ties to the lower id), weights renormalised over the k (the native router); `norm` false:
+ /// the softmax probabilities as they are.
+ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, int64_t k, void* stream, bool norm = true);
++struct ResidentMask256 {
++    uint32_t w[8] = {};
++};
++/// Same as `route`, except top-k selection scores add `lambda` to experts whose bit is set in `mask`
++/// (e in [0, 256)), while output weights remain true unboosted softmax probabilities renormalised over the k picks.
++void route_prior(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, int64_t k,
++                 ResidentMask256 mask, float lambda, void* stream, bool norm = true);
+ /// hist[e] += the number of the `n` routed ids equal to e (ids outside [0, n_expert) are skipped).
+ void route_count(const int32_t* ids, int64_t n, uint32_t* hist, int n_expert, void* stream);
+ /// Expert blob (the engine pack layout, Q2_0) -> BF16 matrices: gate/up interleaved [1280, 2560], down [2560, 640].
+diff --git a/include/basalt/models/qwen4exp/prefill/prefill.hpp b/include/basalt/models/qwen4exp/prefill/prefill.hpp
+index 719e59c..cf7b994 100644
+--- a/include/basalt/models/qwen4exp/prefill/prefill.hpp
++++ b/include/basalt/models/qwen4exp/prefill/prefill.hpp
+@@ -265,6 +265,8 @@ public:
+     /// The share, 0 to 1 (default 0.6), of the streamed experts the CPU computes; 0 leaves them all to the GPU. Fixed
+     /// for the run, so the output does not depend on timing.
+     void set_cpu_share(double share);
++    /// Logit bonus added to VRAM-resident experts during non-stream-all continuation prefill (p0 > 0).
++    void set_route_prior(float lambda);
+ 
+     /// Called after every chunk with the chunk's final multi-stream residual rows (device,
+     /// T x hc*n_embd, valid until the next chunk) and the chunk's first position; the MTP draft layer builds its
+diff --git a/src/models/qwen4exp/cli/options.cpp b/src/models/qwen4exp/cli/options.cpp
+index a5aba12..c9503b7 100644
+--- a/src/models/qwen4exp/cli/options.cpp
++++ b/src/models/qwen4exp/cli/options.cpp
+@@ -117,6 +117,10 @@ std::optional<int> validate_generation_options(const Options& o, bool multi_gpu)
+         basalt::log::error("basalt generate", "--prefill-cpu-share must be a number from 0 to 1");
+         return 2;
+     }
++    if (!(o.prefill_route_prior >= 0.0 && o.prefill_route_prior <= 1000.0)) {
++        basalt::log::error("basalt generate", "--prefill-route-prior must be a number from 0 to 1000");
++        return 2;
++    }
+     if (o.peer_exclusive && (o.peer_device < 1 || !o.resident_cpu_experts || !o.serve)) {
+         basalt::log::error("basalt generate", "--peer-exclusive needs a second GPU (--gpu 0,1 --gpu-mode peer), --resident-experts and --serve");
+         return 2;
+diff --git a/src/models/qwen4exp/flags.cpp b/src/models/qwen4exp/flags.cpp
+index bae11ca..7c11d29 100644
+--- a/src/models/qwen4exp/flags.cpp
++++ b/src/models/qwen4exp/flags.cpp
+@@ -74,6 +74,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
+     case Flag::adapt_every: o.adapt_every = (int) value.number; o.adapt_every_given = true; break;
+     case Flag::adapt_decay: o.adapt_decay = (float) value.real; o.adapt_decay_set = true; break;
+     case Flag::prefill_cpu_share: o.prefill_cpu_share = value.real; break;
++    case Flag::prefill_route_prior: o.prefill_route_prior = value.real; break;
+     case Flag::relaxed_drafting:   // the value is optional: a number in (0, 1] when one follows
+         o.relaxed_drafting = kRelaxedDraftingDefault;
+         if (args.peek() != nullptr) {
+@@ -153,6 +154,10 @@ std::optional<int> finish_flags(Options& o) {
+         std::snprintf(effect, sizeof effect, "--relaxed-drafting %g accepts draft tokens the model would not pick", (double) o.relaxed_drafting);
+         o.lossy.push_back({"--relaxed-drafting", effect});
+     }
++    if (o.prefill_route_prior > 0.0) {
++        std::snprintf(effect, sizeof effect, "--prefill-route-prior %g biases continuation prefill routing toward VRAM-resident experts", o.prefill_route_prior);
++        o.lossy.push_back({"--prefill-route-prior", effect});
++    }
+     return model::finish_route_flags(o, o.route.tail_skip != 0 ? routed_top_k(o) : kTopK, kRoutePriorBare, "basalt");
+ }
+ 
+diff --git a/src/models/qwen4exp/load/prefill.cpp b/src/models/qwen4exp/load/prefill.cpp
+index 795983f..20289d7 100644
+--- a/src/models/qwen4exp/load/prefill.cpp
++++ b/src/models/qwen4exp/load/prefill.cpp
+@@ -72,6 +72,7 @@ int prefill(Context& context) {
+             basalt::log::info("basalt generate", "prompt path allocates its own buffers (no cache slots to borrow)");
+         if (!multi_gpu && o.batch <= 0 && !o.no_pool) { prefill.set_cpu_pool(&pool); prefill.set_cpu_share(o.prefill_cpu_share); }
+         if (context.main_link_gbps != nullptr) prefill.set_link_gbps(*context.main_link_gbps);
++        prefill.set_route_prior(static_cast<float>(o.prefill_route_prior));
+         if (!prefill.init(wt, g, ss, srcp, o.expert_cache > 0 ? &xcache : nullptr,
+                           host_res.empty() ? nullptr : host_res.data(), o.prefill_chunk, main_cs, err, borrow,
+                           borrow_bytes)) {
+diff --git a/src/models/qwen4exp/prefill/kernels.cu b/src/models/qwen4exp/prefill/kernels.cu
+index 6707f65..af7e7af 100644
+--- a/src/models/qwen4exp/prefill/kernels.cu
++++ b/src/models/qwen4exp/prefill/kernels.cu
+@@ -259,6 +259,14 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
+         default: prefill_flash::route(logits, ids, weights, T, n_expert, k, stream, norm);
+     }
+ }
++void route_prior(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, int64_t k,
++                 ResidentMask256 mask, float lambda, void* stream, bool norm) {
++    switch (shape_index()) {
++        case kMoeShape: prefill_moe::route_prior(logits, ids, weights, T, n_expert, k, mask, lambda, stream, norm); break;
++        case kA3bShape: prefill_a3b::route_prior(logits, ids, weights, T, n_expert, k, mask, lambda, stream, norm); break;
++        default: prefill_flash::route_prior(logits, ids, weights, T, n_expert, k, mask, lambda, stream, norm);
++    }
++}
+ void route_count(const int32_t* ids, int64_t n, uint32_t* hist, int n_expert, void* stream) {
+     switch (shape_index()) {
+         case kMoeShape: prefill_moe::route_count(ids, n, hist, n_expert, stream); break;
+diff --git a/src/models/qwen4exp/prefill/kernels_body_entry.inc b/src/models/qwen4exp/prefill/kernels_body_entry.inc
+index 4da66bc..7c4fed3 100644
+--- a/src/models/qwen4exp/prefill/kernels_body_entry.inc
++++ b/src/models/qwen4exp/prefill/kernels_body_entry.inc
+@@ -182,6 +182,28 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
+     if (!warp) basalt::kernels::router_top10(logits, (int) T, (int) n_expert, (int) k, ids, weights, stream, norm);
+     check("route");
+ }
++template <int KT>
++static bool route_prior_k(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert,
++                          ResidentMask256 mask, float lambda, void* stream, bool norm) {
++    if (n_expert != 256) return false;
++    const unsigned blocks = (unsigned) ((T + 7) / 8);
++    if (norm)
++        route_prior_kernel<8, KT, true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T, mask, lambda);
++    else
++        route_prior_kernel<8, KT, false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T, mask, lambda);
++    return true;
++}
++void route_prior(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, int64_t k,
++                 ResidentMask256 mask, float lambda, void* stream, bool norm) {
++    if (lambda <= 0.0f || n_expert != 256 || (k != 8 && k != 10)) {
++        route(logits, ids, weights, T, n_expert, k, stream, norm);
++        return;
++    }
++    const bool ok = k == 10 ? route_prior_k<10>(logits, ids, weights, T, n_expert, mask, lambda, stream, norm)
++                            : route_prior_k<8>(logits, ids, weights, T, n_expert, mask, lambda, stream, norm);
++    if (!ok) route(logits, ids, weights, T, n_expert, k, stream, norm);
++    else check("route_prior");
++}
+ void route_count(const int32_t* ids, int64_t n, uint32_t* hist, int n_expert, void* stream) {
+     route_count_kernel<<<(unsigned) std::min<int64_t>(64, (n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(ids, n, hist, n_expert);
+     check("route_count");
+diff --git a/src/models/qwen4exp/prefill/kernels_shared.inc b/src/models/qwen4exp/prefill/kernels_shared.inc
+index 2fe2063..8633dd1 100644
+--- a/src/models/qwen4exp/prefill/kernels_shared.inc
++++ b/src/models/qwen4exp/prefill/kernels_shared.inc
+@@ -118,6 +118,76 @@ __global__ void route_kernel(const float* __restrict__ logits, int32_t* __restri
+     if (lane < KT) wout[t * KT + lane] = NORM ? selected / selected_sum : selected;
+ }
+ 
++template <int REG, int KT, bool NORM>
++__global__ void route_prior_kernel(const float* __restrict__ logits, int32_t* __restrict__ ids,
++                                   float* __restrict__ wout, int64_t T, ResidentMask256 mask, float lambda) {
++    const int64_t t = (int64_t) blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
++    if (t >= T) return;
++    const int lane = threadIdx.x & 31;
++    const float* lg = logits + t * (REG * 32);
++    float raw[REG];
++    float p[REG];
++    float sc[REG];
++#pragma unroll
++    for (int i = 0; i < REG; ++i) raw[i] = lg[lane + i * 32];
++    float mx = -INFINITY;
++#pragma unroll
++    for (int i = 0; i < REG; ++i) mx = fmaxf(mx, raw[i]);
++    mx = warp_max(mx);
++    float sum = 0.0f;
++#pragma unroll
++    for (int i = 0; i < REG; ++i) {
++        p[i] = expf(raw[i] - mx);
++        sum += p[i];
++    }
++    const float rcp = 1.0f / warp_sum(sum);
++#pragma unroll
++    for (int i = 0; i < REG; ++i) {
++        p[i] *= rcp;
++        if (isnan(p[i])) p[i] = 0.0f;
++        const bool held = ((mask.w[i] >> lane) & 1u) != 0u;
++        sc[i] = raw[i] + (held ? lambda : 0.0f);
++        if (isnan(sc[i])) sc[i] = -FLT_MAX;
++    }
++    float selected = 0.0f, selected_sum = 0.0f;
++    for (int rank = 0; rank < KT; ++rank) {
++        float best_sc = sc[0];
++        float best_p = p[0];
++        int ex = lane;
++#pragma unroll
++        for (int i = 1; i < REG; ++i) {
++            if (sc[i] > best_sc) {
++                best_sc = sc[i];
++                best_p = p[i];
++                ex = lane + i * 32;
++            }
++        }
++#pragma unroll
++        for (int m = 16; m; m >>= 1) {
++            const float ob = __shfl_xor_sync(0xffffffffu, best_sc, m);
++            const float op = __shfl_xor_sync(0xffffffffu, best_p, m);
++            const int oi = __shfl_xor_sync(0xffffffffu, ex, m);
++            if (ob > best_sc || (ob == best_sc && oi < ex)) {
++                best_sc = ob;
++                best_p = op;
++                ex = oi;
++            }
++        }
++        if ((ex & 31) == lane) {
++            const int gi = ex >> 5;
++#pragma unroll
++            for (int i = 0; i < REG; ++i) {
++                if (i == gi) sc[i] = -INFINITY;
++            }
++            selected_sum += best_p;
++        }
++        if (lane == 0) ids[t * KT + rank] = ex;
++        if (rank == lane) selected = best_p;
++    }
++    selected_sum = fmaxf(warp_sum(selected_sum), 6.103515625e-5f);
++    if (lane < KT) wout[t * KT + lane] = NORM ? selected / selected_sum : selected;
++}
++
+ // fp16(silu(g) * u), saturated (hf_sat), of one row (a block of 128 threads), straight into the row of an int8 plane
+ // (prefill/i8_rows.cuh), as i8::quantize of those FP16 rows would write it
+ __global__ void __launch_bounds__(128) swiglu_pair_i8_kernel(const uint16_t* __restrict__ g, const uint16_t* __restrict__ u,
+diff --git a/src/models/qwen4exp/prefill/layout.cpp b/src/models/qwen4exp/prefill/layout.cpp
+index f67f912..08457e1 100644
+--- a/src/models/qwen4exp/prefill/layout.cpp
++++ b/src/models/qwen4exp/prefill/layout.cpp
+@@ -658,6 +658,7 @@ void Prefill::set_stream_all_min(int64_t tokens) { g_stream_all_min = tokens; }
+ void Prefill::set_adapted_experts(bool on) { g_adapted_experts = on; }
+ void Prefill::set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
+ void Prefill::set_cpu_share(double share) { impl_->cpu_share_now = std::max(0.0, std::min(share, 1.0)); }
++void Prefill::set_route_prior(float lambda) { impl_->route_prior_ = lambda > 0.0f ? lambda : 0.0f; }
+ void Prefill::set_link_gbps(double gbps) { impl_->link_gbps = gbps > 0.0 ? gbps : 0.0; }
+ void Prefill::set_ring_depth(int slots) { g_ring_depth = std::max(STAGE + 1, std::min(slots, kPrefillRingDeep)); }
+ int Prefill::ring_depth() const { return impl_->ring; }
+diff --git a/src/models/qwen4exp/prefill/routing.cpp b/src/models/qwen4exp/prefill/routing.cpp
+index 80cffea..525833d 100644
+--- a/src/models/qwen4exp/prefill/routing.cpp
++++ b/src/models/qwen4exp/prefill/routing.cpp
+@@ -77,10 +77,22 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
+     } else if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, T, v.name("ffn_gate_inp.weight"), err)) {
+         return false;
+     }
+-    route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
++    const bool use_prior = !stream_all && p0 > 0 && m.route_prior_ > 0.0f &&
++                           m.host_res != nullptr && m.cache != nullptr && m.g->n_expert == 256;
++    if (use_prior) {
++        ResidentMask256 mask{};
++        const int32_t* layer_res = m.host_res + (size_t) l * 256;
++        for (int e = 0; e < 256; ++e) {
++            if (layer_res[e] >= 0) mask.w[e >> 5] |= (1u << (e & 31));
++        }
++        route_prior(m.logits, m.ids, m.w, T, m.g->n_expert, K, mask, m.route_prior_, m.cs, m.g->norm_topk);
++    } else {
++        route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
++    }
+     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
+     if (!publish_route(l)) return false;
+-    if (ahead_n > 0 && l + 1 < c_le && !skip_last_layer_tail(l + 1) && needs_route_guess(m.host_res, l + 1, g.n_expert)) {
++    if (ahead_n > 0 && !(use_prior && m.route_prior_ >= 50.0f) && l + 1 < c_le &&
++        !skip_last_layer_tail(l + 1) && needs_route_guess(m.host_res, l + 1, g.n_expert)) {
+         const core::LayerView vn(*m.wt, l + 1);
+         const core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
+         std::string e2;
+diff --git a/src/models/qwen4exp/prefill/state.hpp b/src/models/qwen4exp/prefill/state.hpp
+index 126f1f7..c49033c 100644
+--- a/src/models/qwen4exp/prefill/state.hpp
++++ b/src/models/qwen4exp/prefill/state.hpp
+@@ -139,6 +139,7 @@ struct Prefill::Impl {
+     // The share of the streamed experts the CPU computes. Fixed, not timing-driven: the CPU and the GPU round
+     // differently, so a share that moved with timing would change the output from run to run.
+     double cpu_share_now = 0.6;
++    float route_prior_ = 0.0f;
+     // The grouping tables in mapped pinned memory, [ids | slot | src] of T_max * K each, then the MMQ bounds: kernels
+     // read and write them in place.  A cudaMemcpyAsync of them queues behind the expert blobs the copy stream already
+     // holds (up to `ring` of them), and the GPU idles meanwhile.
+diff --git a/src/models/qwen4exp/serve/prompt.cpp b/src/models/qwen4exp/serve/prompt.cpp
+index 9549f31..fa7be8a 100644
+--- a/src/models/qwen4exp/serve/prompt.cpp
++++ b/src/models/qwen4exp/serve/prompt.cpp
+@@ -59,6 +59,7 @@ int Engine::init_prompt_paths() {   // 0: ready; 1: failed (err set); 2: failed
+     if (multi_gpu) sp.set_stage(0, split_at[0], &stages[0]->sp);
+     if (!multi_gpu && !tp.active && o.batch <= 0 && !o.no_pool) { sp.set_cpu_pool(&pool); sp.set_cpu_share(o.prefill_cpu_share); }   // the pool is idle while a prompt is read
+     sp.set_link_gbps(main_link_gbps);
++    sp.set_route_prior(static_cast<float>(o.prefill_route_prior));
+     if (!sp.init(wt, g, ss, srcp, &xcache, host_res.data(), o.prefill_chunk, main_cs, err, borrow, borrow_bytes))
+         return err.find("do not fit") != std::string::npos ? 2 : 1;
+     return 0;
+diff --git a/src/models/qwen4exp/serve/prompt_read.cpp b/src/models/qwen4exp/serve/prompt_read.cpp
+index 476a4e5..a36327b 100644
+--- a/src/models/qwen4exp/serve/prompt_read.cpp
++++ b/src/models/qwen4exp/serve/prompt_read.cpp
+@@ -856,6 +856,7 @@ bool PromptRead::read_part(int64_t a0, int64_t b0, std::string& e) {
+             },
+             e);
+     }
++    rt_.sp.set_route_prior(static_cast<float>(rt_.o.prefill_route_prior));
+     if (rt_.mail_.on()) {
+         // beside the windows: the layers run on this thread over buffers of the read's own, with no CPU pool (the windows'
+         // own). A read that had to lend cache slots, or found an expert out of the cache, runs on the serving thread instead,
+@@ -873,7 +874,18 @@ bool PromptRead::read_part(int64_t a0, int64_t b0, std::string& e) {
+     const bool lend_pool = !rt_.multi_gpu && !rt_.o.no_pool;
+     if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share); }
+     rt_.sp.stage_reserve_bytes = ((uint64_t) std::max<int64_t>(0, rt_.o.vram_reserve_mib) << 20) + rt_.pool_headroom();
++    const basalt::prefill::PrefillStats s0 = rt_.sp.stats();
+     const bool ok = rt_.sp.run(ids + a0, b0 - a0, a0, e);
++    if (ok) {
++        const basalt::prefill::PrefillStats& s1 = rt_.sp.stats();
++        basalt::log::info("basalt serve",
++                          "prefill stats p0=%lld T=%lld: resident=%lld streamed=%lld cpu=%lld (prior=%.2f)",
++                          (long long) a0, (long long) (b0 - a0),
++                          (long long) (s1.experts_resident - s0.experts_resident),
++                          (long long) (s1.experts_streamed - s0.experts_streamed),
++                          (long long) (s1.experts_cpu - s0.experts_cpu),
++                          rt_.o.prefill_route_prior);
++    }
+     if (lend_pool) rt_.sp.set_cpu_pool(nullptr);
+     return ok;
+ }
+diff --git a/src/program/cli/flag_help.inc b/src/program/cli/flag_help.inc
+index 3f86e52..34cc6e1 100644
+--- a/src/program/cli/flag_help.inc
++++ b/src/program/cli/flag_help.inc
+@@ -260,6 +260,8 @@
+ "  --prefill-cpu-share F  share of the streamed prompt experts the CPU computes, 0 to 1 (default\n"
+ "                       0.6; 0 = the GPU streams them all).  Fixed, so the output is the same\n"
+ "                       from run to run; a weaker CPU may prefer a lower value\n"
++"  --prefill-route-prior LAMBDA  prompt routing logit bonus for VRAM-resident experts (0 = exact; only\n"
++"                       applied on continuation chunks p0 > 0 outside stream-all mode)\n"
+ "  --adapt-swaps N      most experts a round swaps into the main GPU (default 96; 0 = off). On a\n"
+ "                       server without a layer split, a round after one that found twice as many\n"
+ "                       misses swaps four times as many, and the RAM copy keeps 4 N free places\n"

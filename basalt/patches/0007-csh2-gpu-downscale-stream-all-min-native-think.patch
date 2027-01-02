@@ -1,0 +1,444 @@
+# Patch 0007: CSH2 GPU downscale, .cshm direct refs, --stream-all-min, native single-pass thinking_temperature, and BASALT_VISION_PROFILE
+# Base: jesdga95/basalt @ 65ab75e (MIT License)
+
+diff --git a/include/basalt/model/flag_defaults.hpp b/include/basalt/model/flag_defaults.hpp
+index 654ff25..80c57f2 100644
+--- a/include/basalt/model/flag_defaults.hpp
++++ b/include/basalt/model/flag_defaults.hpp
+@@ -58,6 +58,7 @@ inline constexpr int adapt_every = 4;
+ inline constexpr double adapt_decay = 0.7;
+ inline constexpr double prefill_cpu_share = 0.6;
+ inline constexpr double prefill_route_prior = 0.0;
++inline constexpr int64_t stream_all_min = 0;
+ inline constexpr int adapt_swaps = 96;
+ inline constexpr int peer_adapt_swaps = -1;
+ inline constexpr int pool_workers = 0;
+diff --git a/include/basalt/model/flag_table.inc b/include/basalt/model/flag_table.inc
+index 44c9eee..ee970bf 100644
+--- a/include/basalt/model/flag_table.inc
++++ b/include/basalt/model/flag_table.inc
+@@ -149,6 +149,7 @@ BASALT_FLAG(stage_timing, "--stage-timing", Switch, false, false, 0x1, 0x0, 0, "
+ BASALT_FLAG(stall_seconds, "--stall-seconds", Int, true, false, 0x0, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(stats, "--stats", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(stop_eos, "--stop-eos", Switch, true, false, 0x0, 0x0, 0, "", "", "basalt")
++BASALT_FLAG(stream_all_min, "--stream-all-min", I64, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(suffix_draft, "--suffix-draft", Int, false, false, 0xff, 0x5f, 0, "", "", "basalt")
+ BASALT_FLAG(tail_role_token, "--tail-role-token", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(temperature, "--temperature", Custom, true, false, 0x0, 0x0, 0, "", "", "basalt")
+diff --git a/include/basalt/models/qwen4exp/options.hpp b/include/basalt/models/qwen4exp/options.hpp
+index 15990f6..1a530af 100644
+--- a/include/basalt/models/qwen4exp/options.hpp
++++ b/include/basalt/models/qwen4exp/options.hpp
+@@ -125,6 +125,8 @@ struct Options : CommonOptions {
+     bool adapt_decay_set = false;
+     /// the share of the streamed prompt experts the CPU computes (--prefill-cpu-share)
+     double prefill_cpu_share = model::flag_default::prefill_cpu_share;
++    /// chunk size from which every non-resident expert streams (0 = auto from link probe; --stream-all-min)
++    int64_t stream_all_min = model::flag_default::stream_all_min;
+     /// logit bonus for VRAM-resident experts during continuation prefill (--prefill-route-prior)
+     double prefill_route_prior = model::flag_default::prefill_route_prior;
+     /// --diag-fixed-experts: every expert row runs the same way whatever the cards hold: a prompt's on the GPU (the
+diff --git a/include/basalt/vision/preprocess.hpp b/include/basalt/vision/preprocess.hpp
+index b86b855..0124a77 100644
+--- a/include/basalt/vision/preprocess.hpp
++++ b/include/basalt/vision/preprocess.hpp
+@@ -33,6 +33,8 @@ struct RawPixelsView {
+     int stride = 0;
+     PixelFormat format = PixelFormat::RGB24;
+     bool bottom_up = false;
++    int dst_w = 0;
++    int dst_h = 0;
+ };
+ 
+ struct ShmFrameHeader {
+@@ -45,7 +47,20 @@ struct ShmFrameHeader {
+     uint64_t frame_id;
+ };
+ 
++struct ShmFrameHeaderV2 {
++    uint32_t magic;      ///< 0x32485343u ("CSH2")
++    uint32_t width;
++    uint32_t height;
++    uint32_t stride;
++    uint32_t format;     ///< PixelFormat
++    uint32_t flags;      ///< bit 0: bottom_up
++    uint64_t frame_id;
++    uint32_t dst_w;      ///< optional explicit target width (0 = auto)
++    uint32_t dst_h;      ///< optional explicit target height (0 = auto)
++};
++
+ inline constexpr uint32_t kShmFrameMagic = 0x4D485343u;
++inline constexpr uint32_t kShmFrameMagicV2 = 0x32485343u;
+ inline constexpr int64_t kMaxImagePixels = 64ll << 20;
+ 
+ /// Zero-copy view over a `CSHM` shared-memory frame header followed by raw pixels.
+diff --git a/serve/engine/process.py b/serve/engine/process.py
+index 8192733..e4dd633 100644
+--- a/serve/engine/process.py
++++ b/serve/engine/process.py
+@@ -141,6 +141,7 @@ def _run_field(name):
+                     lambda engine, value: setattr(engine._run, name, value))
+ 
+ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, EngineSolo, EnginePrefixes):
++    native_think_phase = True
+     """The resident engine process. Per-request sampling goes as `k=v` keys between max_new and the ids;
+     an absent or zero temperature is greedy and not forwarded."""
+     silence_s = ENGINE_SILENCE_S         # kept across restart()
+diff --git a/serve/engine/vision.py b/serve/engine/vision.py
+index 820ac04..86ef2b5 100644
+--- a/serve/engine/vision.py
++++ b/serve/engine/vision.py
+@@ -794,7 +794,7 @@ class EngineVision(Vision):
+         if not local or low.startswith(("data:", "http://", "https://")):
+             return None
+         path_text = source[7:] if low.startswith("file://") else source
+-        if not path_text.lower().endswith(".bmp"):
++        if not path_text.lower().endswith((".bmp", ".cshm")):
+             return None
+         try:
+             st = os.stat(path_text)
+diff --git a/serve/service.py b/serve/service.py
+index f371b12..c1cd299 100644
+--- a/serve/service.py
++++ b/serve/service.py
+@@ -273,7 +273,12 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
+                             more = {**more, "pin_session": True}
+                         if takes_stamps:
+                             more = {**more, "stamps": stamps}
+-                        pass_sampling, phase_thinking = phase_sampling(sampling, thinking, may_think)
++                        pass_sampling, phase_thinking = phase_sampling(
++                            sampling,
++                            thinking,
++                            may_think,
++                            native_phase=bool(getattr(self.engine, "native_think_phase", False)),
++                        )
+                         phase_stopped = False
+                         if isinstance(ids, PromptText) and ids.clip and not isinstance(prompt, PromptText):
+                             pass_sampling = {**(pass_sampling or {}), CLIP_KEY: True}
+diff --git a/serve/service_think.py b/serve/service_think.py
+index 76ba251..2edcb3e 100644
+--- a/serve/service_think.py
++++ b/serve/service_think.py
+@@ -15,17 +15,21 @@ def can_close_thinking(parser, detok) -> bool:
+     return parser.state == "reasoning" and at_text_boundary(parser, detok)
+ 
+ 
+-def phase_sampling(sampling, thinking: bool, in_thinking: bool):
++def phase_sampling(sampling, thinking: bool, in_thinking: bool, *, native_phase: bool = False):
+     """A pass's sampling and whether it runs at the thinking temperature. A request may run its thinking block at
+     `thinking_temperature` and its answer at `temperature`. A pass that starts inside the block samples at the
+     thinking temperature and keeps the closing tag with it (an engine that reads the reply's picks switches inside
+     the window); the tag also ends the pass, so the next one starts in the answer phase and takes the answer
+-    temperature even on a model that cannot switch."""
++    temperature even on a model that cannot switch. On engines with `native_think_phase=True` (qwen4exp), pass both
++    temperatures straight through and let the C++ verifier switch in-window with zero extra pass."""
+     pass_sampling = sampling
+     think_t = sampling.get("thinking_temperature") if sampling else None
+     numeric = isinstance(think_t, (int, float)) and not isinstance(think_t, bool)
+     phase_thinking = numeric and float(think_t) >= 0 and thinking and in_thinking
+     if phase_thinking:
++        tc = sampling.get("think_close")
++        if native_phase and isinstance(tc, int) and not isinstance(tc, bool) and tc >= 0:
++            return pass_sampling, False
+         pass_sampling = {**(sampling or {}), "temperature": float(think_t)}
+     elif sampling and ("thinking_temperature" in sampling or "think_close" in sampling):
+         pass_sampling = {k: v for k, v in sampling.items()
+diff --git a/serve/tests/test_thinking_temperature.py b/serve/tests/test_thinking_temperature.py
+index 61598c6..2fedd69 100644
+--- a/serve/tests/test_thinking_temperature.py
++++ b/serve/tests/test_thinking_temperature.py
+@@ -273,6 +273,22 @@ class ThinkingTemperatureKeys(unittest.TestCase):
+                 list(svc.run(tok.encode("prompt"), True, None, 64, {"thinking_temperature": 0.9}, threading.Event()))
+                 self.assertEqual(engine.requests[0][1]["think_close"], want_id)
+ 
++    def test_native_think_phase_runs_in_single_pass_with_both_temperatures(self):
++        tok = ByteTokenizer()
++        template = ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja")
++        engine = MockEngine(tok, "plan</think>answer")
++        engine.native_think_phase = True
++        svc = Service(engine, tok, template)
++        with patch.object(svc, "think_close_id", return_value=37), \
++             patch.object(svc, "think_close_seq", return_value=[12, 34]):
++            list(svc.run(tok.encode("prompt"), True, None, 64,
++                         {"temperature": 0.1, "thinking_temperature": 0.6}, threading.Event()))
++        self.assertEqual(len(engine.requests), 1)
++        sent = engine.requests[0][1]
++        self.assertEqual(sent["temperature"], 0.1)
++        self.assertEqual(sent["thinking_temperature"], 0.6)
++        self.assertEqual(sent["think_close"], 37)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/serve/tests/test_vision_preencode.py b/serve/tests/test_vision_preencode.py
+index dec6b9e..407fc52 100644
+--- a/serve/tests/test_vision_preencode.py
++++ b/serve/tests/test_vision_preencode.py
+@@ -63,6 +63,14 @@ class VisionPreencodeTests(unittest.TestCase):
+             with self.assertRaisesRegex(ValueError, "media_handle_expired"):
+                 self.vision.read(["media://ep-1-0"], self.local)
+ 
++    def test_try_direct_ref_accepts_cshm(self) -> None:
++        with tempfile.TemporaryDirectory() as tmp:
++            cshm = Path(tmp) / "frame.cshm"
++            cshm.write_bytes(b"CSH2" + b"\x00" * 64)
++            refs = self.vision.read([str(cshm)], self.local)
++            self.assertIsInstance(refs[0], DirectImageRef)
++            self.assertEqual(refs[0].kind, "path")
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/src/models/qwen4exp/cli/options.cpp b/src/models/qwen4exp/cli/options.cpp
+index c9503b7..8ca2497 100644
+--- a/src/models/qwen4exp/cli/options.cpp
++++ b/src/models/qwen4exp/cli/options.cpp
+@@ -117,6 +117,10 @@ std::optional<int> validate_generation_options(const Options& o, bool multi_gpu)
+         basalt::log::error("basalt generate", "--prefill-cpu-share must be a number from 0 to 1");
+         return 2;
+     }
++    if (o.stream_all_min < 0) {
++        basalt::log::error("basalt generate", "--stream-all-min must be >= 0");
++        return 2;
++    }
+     if (!(o.prefill_route_prior >= 0.0 && o.prefill_route_prior <= 1000.0)) {
+         basalt::log::error("basalt generate", "--prefill-route-prior must be a number from 0 to 1000");
+         return 2;
+diff --git a/src/models/qwen4exp/flags.cpp b/src/models/qwen4exp/flags.cpp
+index 7c11d29..3cb0ab3 100644
+--- a/src/models/qwen4exp/flags.cpp
++++ b/src/models/qwen4exp/flags.cpp
+@@ -74,6 +74,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
+     case Flag::adapt_every: o.adapt_every = (int) value.number; o.adapt_every_given = true; break;
+     case Flag::adapt_decay: o.adapt_decay = (float) value.real; o.adapt_decay_set = true; break;
+     case Flag::prefill_cpu_share: o.prefill_cpu_share = value.real; break;
++    case Flag::stream_all_min: o.stream_all_min = value.number; break;
+     case Flag::prefill_route_prior: o.prefill_route_prior = value.real; break;
+     case Flag::relaxed_drafting:   // the value is optional: a number in (0, 1] when one follows
+         o.relaxed_drafting = kRelaxedDraftingDefault;
+diff --git a/src/models/qwen4exp/load/engine_run.cpp b/src/models/qwen4exp/load/engine_run.cpp
+index e2c7ffb..a3de3ce 100644
+--- a/src/models/qwen4exp/load/engine_run.cpp
++++ b/src/models/qwen4exp/load/engine_run.cpp
+@@ -264,9 +264,12 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+     // the prompt chunk size from which every expert streams: a second card keeps its share of the shorter chunks.
+     // TP=2 holds 100% of half-experts VRAM-resident on both GPUs (no peer streaming), so use 1024 (FP4_MIN_TOKENS)
+     // to unlock the GPU-grouped TMA NVFP4 prefill kernel on every chunk >= 1024.
+-    basalt::prefill::Prefill::set_stream_all_min(tensor_mode ? 1024
+-                                                             : (o.peer_device >= 1 || split_mode ? basalt::prefill::Prefill::kStreamAllMinPeer
+-                                                                                                 : basalt::prefill::Prefill::kStreamAllMinDefault));
++    basalt::prefill::Prefill::set_stream_all_min(
++        o.stream_all_min > 0 ? o.stream_all_min
++                             : (tensor_mode ? 1024
++                                            : (o.peer_device >= 1 || split_mode
++                                                   ? basalt::prefill::Prefill::kStreamAllMinPeer
++                                                   : basalt::prefill::Prefill::kStreamAllMinDefault)));
+     if (o.serve && o.conversation_cache_disk_mib > 0 && o.conversation_cache_dir.empty()) {
+         basalt::log::error("basalt", "--conversation-cache-disk-mib needs --conversation-cache-dir");
+         return 2;
+@@ -587,7 +590,11 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+         o.adapt_swaps = swaps;
+     }
+     // one card: the chunk size from which every expert streams follows the probed link (a second card keeps its own)
+-    if (!(o.peer_device >= 1 || split_mode || tensor_mode) && main_link_gbps > 0.0) {
++    if (o.stream_all_min > 0) {
++        basalt::prefill::Prefill::set_stream_all_min(o.stream_all_min);
++        basalt::log::info("basalt generate", "prompt chunks stream every expert from %lld tokens on (--stream-all-min)",
++                          (long long) o.stream_all_min);
++    } else if (!(o.peer_device >= 1 || split_mode || tensor_mode) && main_link_gbps > 0.0) {
+         const int64_t sam = stream_all_min_for_gbps(main_link_gbps, basalt::prefill::Prefill::kStreamAllMinDefault,
+                                                     basalt::prefill::Prefill::kStreamAllMinCap);
+         basalt::prefill::Prefill::set_stream_all_min(sam);
+diff --git a/src/models/qwen4exp/serve/vision.cpp b/src/models/qwen4exp/serve/vision.cpp
+index 7031dc4..2bc2da3 100644
+--- a/src/models/qwen4exp/serve/vision.cpp
++++ b/src/models/qwen4exp/serve/vision.cpp
+@@ -649,13 +649,20 @@ Result Session::encode_image(const uint8_t* data, size_t bytes, std::vector<floa
+     basalt::vision::RawPixelsView raw_px;
+     if (basalt::vision::try_parse_shm_frame(data, bytes, raw_px, basalt::vision::kMaxImagePixels) ||
+         basalt::vision::try_parse_uncompressed_bmp(data, bytes, raw_px, basalt::vision::kMaxImagePixels)) {
+-        const basalt::vision::Size sz = cache_image_size(raw_px.w, raw_px.h, geo, e_.vis_cache_limit);
++        const int factor = geo.patch * geo.merge;
++        basalt::vision::Size sz = cache_image_size(raw_px.w, raw_px.h, geo, e_.vis_cache_limit);
++        if (raw_px.dst_w > 0 && raw_px.dst_h > 0 && factor > 0 &&
++            (raw_px.dst_w % factor) == 0 && (raw_px.dst_h % factor) == 0) {
++            const int64_t tok = (int64_t) (raw_px.dst_w / factor) * (int64_t) (raw_px.dst_h / factor);
++            if (tok > 0 && tok <= geo.max_tokens) sz = {raw_px.dst_w, raw_px.dst_h};
++        }
+         std::string err;
+         if (e_.vis_encode_raw(raw_px, sz, rows, err)) {
+             n_rows = (int) (rows.size() / (size_t) e_.g.n_embd);
+-            grid = {sz.w / (geo.patch * geo.merge), sz.h / (geo.patch * geo.merge), sz.w, sz.h};
++            grid = {sz.w / factor, sz.h / factor, sz.w, sz.h};
+             return {};
+         }
++        basalt::log::warn("basalt serve", "raw vision fast path fell back to CPU decode: %s", err.c_str());
+     }
+     PreparedImage image;
+     if (Result r = prepare_image(data, bytes, geo, image, e_.vis_cache_limit); !r.ok()) return r;
+diff --git a/src/program/serve/session_swap.cpp b/src/program/serve/session_swap.cpp
+index c3af98c..ae22739 100644
+--- a/src/program/serve/session_swap.cpp
++++ b/src/program/serve/session_swap.cpp
+@@ -537,11 +537,24 @@ void SessionRuntime::enc_command(const std::string& cmd) {
+                 Block block;
+                 block.n_rows = image.n_rows;
+                 block.grid = image.grid;
++                const bool prof = []() {
++                    const char* p = std::getenv("BASALT_VISION_PROFILE");
++                    return p != nullptr && p[0] == '1';
++                }();
++                const auto th0 = prof ? Clock::now() : Clock::time_point{};
++                const size_t row_bytes = image.rows.size() * sizeof(float);
+                 const int64_t dims[3] = {image.n_rows, image.grid.nx, image.grid.ny};
+                 block.hash = fnv1a(dims, sizeof dims);
+-                block.hash = fnv1a(image.rows.data(), image.rows.size() * sizeof(float), block.hash);
++                block.hash = fnv1a(image.rows.data(), row_bytes, block.hash);
++                const auto th1 = prof ? Clock::now() : Clock::time_point{};
+                 block.rows = std::make_shared<const std::vector<float>>(std::move(image.rows));
+                 handle = media_cache.put(std::move(block));
++                if (prof) {
++                    const double hash_ms = std::chrono::duration<double, std::milli>(th1 - th0).count();
++                    const double put_ms = std::chrono::duration<double, std::milli>(Clock::now() - th1).count();
++                    basalt::log::info("basalt vision-prof", "encm hash=%.2fms put=%.2fms rows=%d bytes=%zu",
++                                      hash_ms, put_ms, image.n_rows, row_bytes);
++                }
+                 if (mem_only && handle.empty()) { fail = "media cache budget exceeded for in-memory image"; return; }
+             }
+             const std::string fit = image.grid.w > 0 && image.grid.h > 0
+diff --git a/src/vision/encoder_cuda.cu b/src/vision/encoder_cuda.cu
+index 8a3f380..103d3af 100644
+--- a/src/vision/encoder_cuda.cu
++++ b/src/vision/encoder_cuda.cu
+@@ -11,9 +11,11 @@
+ #include <cuda_runtime.h>
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <climits>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ 
+ #include "basalt/vision/preprocess.hpp"
+@@ -156,6 +158,7 @@ struct CudaEncoder::Impl {
+     uint8_t* raw_pin = nullptr;
+     size_t raw_pin_cap = 0;
+     float* out_pin = nullptr;
++    cudaEvent_t prof_vit_done = nullptr;
+     size_t out_pin_cap = 0;
+ 
+     struct StreamSyncOnFail {
+@@ -526,6 +529,7 @@ struct CudaEncoder::Impl {
+         else launch_bias_copy(g, bm2, d_out, m, proj, stream);
+         const size_t nfloats = (size_t) out_rows * proj;
+         out.resize(nfloats);
++        if (prof_vit_done != nullptr) CK(cudaEventRecord(prof_vit_done, stream));
+         if (!tap && ensure_out_pin(nfloats)) {
+             CK(cudaMemcpyAsync(out_pin, d_out, nfloats * 4, cudaMemcpyDeviceToHost, stream));
+             CK(cudaStreamSynchronize(stream));
+@@ -561,12 +565,33 @@ struct CudaEncoder::Impl {
+         else if (px.format == PixelFormat::RGBA32) { bpp = 4; r_idx = 0; g_idx = 1; b_idx = 2; }
+         const basalt::core::OnDevice od(device);
+         StreamSyncOnFail guard{stream, layerwise ? copy_stream : nullptr};
++        const bool prof = []() {
++            const char* p = std::getenv("BASALT_VISION_PROFILE");
++            return p != nullptr && p[0] == '1';
++        }();
++        cudaEvent_t ev0 = nullptr, ev1 = nullptr, ev2 = nullptr, ev3 = nullptr;
++        struct EvGuard {
++            cudaEvent_t* a; cudaEvent_t* b; cudaEvent_t* c; cudaEvent_t* d;
++            ~EvGuard() {
++                for (cudaEvent_t* e : {a, b, c, d})
++                    if (e && *e) cudaEventDestroy(*e);
++            }
++        } ev_guard{&ev0, &ev1, &ev2, &ev3};
++        if (prof) {
++            CK(cudaEventCreate(&ev0));
++            CK(cudaEventCreate(&ev1));
++            CK(cudaEventCreate(&ev2));
++            CK(cudaEventCreate(&ev3));
++        }
++        const auto tw0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++        if (prof) CK(cudaEventRecord(ev0, stream));
+         if (ensure_raw_pin(raw_bytes)) {
+             std::memcpy(raw_pin, px.data, raw_bytes);
+             CK(cudaMemcpyAsync(x, raw_pin, raw_bytes, cudaMemcpyHostToDevice, stream));
+         } else {
+             CK(cudaMemcpyAsync(x, px.data, raw_bytes, cudaMemcpyHostToDevice, stream));
+         }
++        if (prof) CK(cudaEventRecord(ev1, stream));
+         const uint8_t* d_raw = reinterpret_cast<const uint8_t*>(x);
+         const int n = (int) n64;
+         if (px.w == canvas.w && px.h == canvas.h) {
+@@ -576,7 +601,25 @@ struct CudaEncoder::Impl {
+             launch_qwen4_resize_patch_rows(d_raw, px.w, px.h, px.stride, bpp, r_idx, g_idx, b_idx, px.bottom_up,
+                                            canvas.w, canvas.h, gx, unsharp_amount, d_patches, n, stream);
+         }
+-        if (!run_from_patches(d_patches, n, gx, gy, false, out, {})) return false;
++        if (prof) CK(cudaEventRecord(ev2, stream));
++        prof_vit_done = prof ? ev3 : nullptr;
++        const auto td0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++        const bool ok_run = run_from_patches(d_patches, n, gx, gy, false, out, {});
++        prof_vit_done = nullptr;
++        if (!ok_run) return false;
++        if (prof) {
++            const auto tw_end = std::chrono::steady_clock::now();
++            float h2d_ms = 0.0f, patch_ms = 0.0f, vit_ms = 0.0f;
++            CK(cudaEventElapsedTime(&h2d_ms, ev0, ev1));
++            CK(cudaEventElapsedTime(&patch_ms, ev1, ev2));
++            CK(cudaEventElapsedTime(&vit_ms, ev2, ev3));
++            const double total_ms = std::chrono::duration<double, std::milli>(tw_end - tw0).count();
++            const double d2h_ms = std::max(0.0, total_ms - (double) (h2d_ms + patch_ms + vit_ms));
++            (void) td0;
++            basalt::log::info("basalt vision-prof",
++                              "run_raw %dx%d->%dx%d h2d=%.2fms patch=%.2fms vit=%.2fms d2h+host=%.2fms total=%.2fms",
++                              px.w, px.h, canvas.w, canvas.h, h2d_ms, patch_ms, vit_ms, d2h_ms, total_ms);
++        }
+         guard.ok = true;
+         return true;
+     }
+diff --git a/src/vision/preprocess.cpp b/src/vision/preprocess.cpp
+index f2e75be..e25ab40 100644
+--- a/src/vision/preprocess.cpp
++++ b/src/vision/preprocess.cpp
+@@ -66,17 +66,34 @@ bool try_parse_shm_frame(const uint8_t* data, size_t len, RawPixelsView& out, in
+     if (data == nullptr || len < sizeof(ShmFrameHeader)) return false;
+     ShmFrameHeader hdr{};
+     std::memcpy(&hdr, data, sizeof hdr);
+-    if (hdr.magic != kShmFrameMagic || hdr.width == 0 || hdr.height == 0) return false;
++    const bool is_v2 = hdr.magic == kShmFrameMagicV2;
++    if ((!is_v2 && hdr.magic != kShmFrameMagic) || hdr.width == 0 || hdr.height == 0) return false;
+     if (hdr.format > (uint32_t) PixelFormat::RGBA32) return false;
+     if (max_pixels <= 0 || (int64_t) hdr.width * (int64_t) hdr.height > max_pixels) return false;
++    size_t hdr_bytes = sizeof(ShmFrameHeader);
++    int dst_w = 0, dst_h = 0;
++    if (is_v2) {
++        if (len < sizeof(ShmFrameHeaderV2)) return false;
++        ShmFrameHeaderV2 v2{};
++        std::memcpy(&v2, data, sizeof v2);
++        hdr_bytes = sizeof(ShmFrameHeaderV2);
++        if ((v2.dst_w == 0) != (v2.dst_h == 0)) return false;
++        if (v2.dst_w > 0) {
++            if ((v2.dst_w % 32) != 0 || (v2.dst_h % 32) != 0 ||
++                (int64_t) v2.dst_w * (int64_t) v2.dst_h > max_pixels)
++                return false;
++            dst_w = (int) v2.dst_w;
++            dst_h = (int) v2.dst_h;
++        }
++    }
+     const int bpp = hdr.format >= (uint32_t) PixelFormat::BGRA32 ? 4 : 3;
+     const uint64_t min_stride = (uint64_t) hdr.width * (uint64_t) bpp;
+     const uint64_t stride = hdr.stride > 0 ? (uint64_t) hdr.stride : min_stride;
+     if (stride < min_stride) return false;
+     const uint64_t px_bytes = stride * (uint64_t) hdr.height;
+-    if (sizeof(ShmFrameHeader) + px_bytes > (uint64_t) len) return false;
+-    out = {data + sizeof(ShmFrameHeader), (int) hdr.width, (int) hdr.height, (int) stride,
+-           static_cast<PixelFormat>(hdr.format), (hdr.flags & 1u) != 0};
++    if (hdr_bytes + px_bytes > (uint64_t) len) return false;
++    out = {data + hdr_bytes, (int) hdr.width, (int) hdr.height, (int) stride,
++           static_cast<PixelFormat>(hdr.format), (hdr.flags & 1u) != 0, dst_w, dst_h};
+     return true;
+ }
+ 

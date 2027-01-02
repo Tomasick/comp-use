@@ -35,6 +35,7 @@ WINDOWS_PORT_AUDIT.md
 
 # Secrets & local env
 config.local.toml
+keybinds.local.toml
 .env
 .env.*
 *.pem
@@ -68,4 +69,7 @@ tts/omnivoice.cpp/
 tts/supertonic3-voice-clone/
 basalt/*
 !basalt/basalt_config.json
+!basalt/PATCHES.md
+!basalt/apply_patches.sh
+!basalt/patches/
 basalt-main/

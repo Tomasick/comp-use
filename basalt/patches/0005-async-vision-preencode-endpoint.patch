@@ -1,0 +1,178 @@
+# Patch 0005: Async POST /v1/vision/encode frame pre-encoding endpoint
+# Base: jesdga95/basalt @ 65ab75e (MIT License)
+
+diff --git a/serve/engine/vision.py b/serve/engine/vision.py
+index 4c4b6b5..820ac04 100644
+--- a/serve/engine/vision.py
++++ b/serve/engine/vision.py
+@@ -856,17 +856,50 @@ class EngineVision(Vision):
+                 lines = self.engine.encode_images(jobs, register=True)
+                 for ref, line in zip(todo, lines):
+                     info = debug.encoded(line)
+-                    handle = next((w[6:] for w in line.split() if w.startswith("media=")), None)
++                    parts = line.split()
++                    handle = next((w[6:] for w in parts if w.startswith("media=")), None)
++                    fit_word = next((w[4:] for w in parts if w.startswith("fit=")), None)
++                    fit = info.fit
++                    if fit is None and fit_word and "x" in fit_word:
++                        fw, _, fh = fit_word.partition("x")
++                        if fw.isdigit() and fh.isdigit():
++                            fit = (int(fw), int(fh))
+                     if not handle:
+                         raise ValueError("the engine did not return a media handle for in-memory encoding")
+                     self._media_handles[ref.key] = handle
+-                    self._handle_info[handle] = (info.tokens, info.fit)
++                    self._handle_info[handle] = (info.tokens, fit)
+                     if ref.kind == "path":
+                         self._direct_handles[ref.key] = handle
+-                    results[ref.key] = Media(ref.key, ref.key, info.tokens, b"", info.fit, handle)
++                    results[ref.key] = Media(ref.key, ref.key, info.tokens, b"", fit, handle)
+                     debug.note(info)
+         return [results[ref.key] for ref in refs]
+ 
++    def preencode_source(self, source: str, allowed: ImageSources | None = None) -> dict:
++        """Eagerly encode a single image source into engine `MediaCache` and return its handle metadata."""
++        t0 = time.monotonic()
++        ref = self._try_direct_ref(source, allowed)
++        if ref is not None:
++            media = self._encode_direct_refs([ref])[0]
++            with self.lock:
++                handle = self._media_handles.get(media.key) or media.digest
++        else:
++            pins: list[str] = []
++            try:
++                datas = super().read([source], allowed)
++                media = self._encode_pinned(datas, pins)[0]
++                with self.lock:
++                    handle = self._media_handles.get(media.key)
++            finally:
++                self._unpin(pins)
++        if not handle:
++            raise ValueError("the engine did not return a media handle for pre-encoding")
++        return {
++            "media_handle": handle,
++            "tokens": media.rows,
++            "fit": list(media.fit) if media.fit else None,
++            "encode_ms": round((time.monotonic() - t0) * 1000.0, 1),
++        }
++
+     def video_state(self):
+         """Whether the engine's encoder reads video, from its start lines; None before the engine has run."""
+         return getattr(self.engine, "video", None)
+diff --git a/serve/handler.py b/serve/handler.py
+index 5352682..3085eae 100644
+--- a/serve/handler.py
++++ b/serve/handler.py
+@@ -823,7 +823,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
+                 requested = req.get("model")
+                 # llama.cpp's tokenizer and template routes name no model: the shown one's tokenizer, as /props describes it
+                 raw_model_optional = requested is None and path in (
+-                    "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/v1/completions/stream",
++                    "/tokenize", "/detokenize", "/apply-template", "/v1/vision/encode",
++                    "/v1/completions", "/v1/completions/stream",
+                     "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount")
+                 router.await_model(requested)                # a model still being registered is waited for, bounded
+                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
+@@ -869,6 +870,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
+                         self._count_tokens(req)
+                     elif path == "/tokenize":
+                         self._tokenize(req)
++                    elif path == "/v1/vision/encode":
++                        self._vision_encode(req)
+                     elif path == "/detokenize":
+                         self._detokenize(req)
+                     elif path == "/apply-template":
+@@ -919,6 +922,19 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
+             finally:
+                 self._end_request()
+ 
++        def _vision_encode(self, req: dict) -> None:
++            """Eagerly encode a single frame into engine MediaCache and return its media handle."""
++            url = req.get("url")
++            if not isinstance(url, str) or not url.strip():
++                raise ValueError("url: a non-empty string")
++            vision = self.svc.vision
++            if vision is None or not hasattr(vision, "preencode_source"):
++                raise ValueError("in-engine vision is not enabled")
++            with self.svc.fifo:
++                self.svc.ensure_loaded()
++                result = vision.preencode_source(url.strip(), self._image_access())
++            self._json(200, result)
++
+         def _end_request(self) -> None:
+             if getattr(self, "svc", None) is not None:
+                 self.svc.drop_embeddings()
+diff --git a/serve/tests/test_vision_preencode.py b/serve/tests/test_vision_preencode.py
+new file mode 100644
+index 0000000..dec6b9e
+--- /dev/null
++++ b/serve/tests/test_vision_preencode.py
+@@ -0,0 +1,68 @@
++"""Unit tests for zero-disk ENCM mem-only pre-encoding and media:// handle resolution."""
++from __future__ import annotations
++
++import tempfile
++import unittest
++from pathlib import Path
++
++from serve.engine.image_source import ImageSources
++from serve.engine.media_file import DirectImageRef
++from serve.engine.vision import EngineVision
++
++
++class _FakeEngine:
++    info = {"media_cache": 1, "media_mem_only": 1, "media_shm": 1}
++
++    def __init__(self) -> None:
++        self.calls: list[tuple[list, bool]] = []
++
++    def encode_images(self, jobs: list, *, register: bool = False) -> list[str]:
++        self.calls.append((list(jobs), register))
++        out = []
++        for idx, (_src, dst) in enumerate(jobs):
++            assert dst == "-"
++            out.append(f"OK 1296 48 27 31 fit=1536x864 media=ep-1-{idx}")
++        return out
++
++
++class VisionPreencodeTests(unittest.TestCase):
++    def setUp(self) -> None:
++        self.engine = _FakeEngine()
++        self.vision = EngineVision({"mode": "resident", "media_cache": True})
++        self.vision.attach(self.engine)
++        self.local = ImageSources(local=True)
++
++    def tearDown(self) -> None:
++        self.vision.close()
++
++    def test_preencode_bmp_uses_mem_only_and_caches_handle(self) -> None:
++        with tempfile.TemporaryDirectory() as tmp:
++            bmp = Path(tmp) / "frame.bmp"
++            bmp.write_bytes(b"BM" + b"\x00" * 64)
++
++            info = self.vision.preencode_source(str(bmp), self.local)
++            self.assertEqual(info["media_handle"], "ep-1-0")
++            self.assertEqual(info["tokens"], 1296)
++            self.assertEqual(info["fit"], [1536, 864])
++            self.assertEqual(len(self.engine.calls), 1)
++            self.assertEqual(self.engine.calls[0][1], True)
++            self.assertEqual(self.engine.calls[0][0][0][1], "-")
++
++            # Subsequent read + encode of the same BMP hits _direct_handles with 0 extra ENC calls.
++            refs = self.vision.read([str(bmp)], self.local)
++            self.assertIsInstance(refs[0], DirectImageRef)
++            manifest, counts = self.vision.encode(refs)
++            self.assertEqual(counts, [1296])
++            self.assertEqual(Path(manifest).read_bytes(), b"SVM1\nep-1-0\n")
++            self.assertEqual(len(self.engine.calls), 1)
++
++            # Explicit media:// handle resolves directly without encoding, then rejects after invalidation.
++            hrefs = self.vision.read(["media://ep-1-0"], self.local)
++            self.assertEqual(hrefs[0].kind, "handle")
++            manifest.invalidate()
++            with self.assertRaisesRegex(ValueError, "media_handle_expired"):
++                self.vision.read(["media://ep-1-0"], self.local)
++
++
++if __name__ == "__main__":
++    unittest.main()

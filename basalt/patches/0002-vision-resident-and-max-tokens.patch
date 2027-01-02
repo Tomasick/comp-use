@@ -1,0 +1,538 @@
+# Patch 0002: --vision resident and --vision-max-tokens
+# Base: jesdga95/basalt @ 65ab75e (MIT License)
+
+diff --git a/data/flags.toml b/data/flags.toml
+index bb0bd52..cacd9de 100644
+--- a/data/flags.toml
++++ b/data/flags.toml
+@@ -165,6 +165,10 @@ no-capture.doc = {binary = "CLI", text = "Run layers directly, not as graphs. Ne
+ vision.help = "--serve takes images and videos, encoded in this process (it reads the model\nfile's vision/mmproj in place): ENC and ENCV requests borrow expert-cache slots\nfor the encoder and give them back refilled"
+ vision-external.help = "--serve takes images whose embeddings come from basalt-vision --model FILE\n(GENI requests)"
+ vision-external.doc = {binary = "serve", default = "off", text = "The server takes images whose embeddings come from `basalt-vision --model FILE` (the server's `vision` with a GPU number starts it)."}
++vision-resident.flag = {models = ["qwen4exp"]}
++vision-resident.help = "--serve keeps the in-engine image encoder and a capped workspace permanently in VRAM\ninstead of borrowing and refilling expert-cache slots per image (pair with\n--vision-max-tokens)"
++vision-max-tokens.flag = {value = "N", type = "int", min = 0, default = 0, models = ["qwen4exp"]}
++vision-max-tokens.help = "cap merged image tokens for in-engine vision (default {default}: 1536 with\n--vision-resident, model default with --vision)"
+ no-prompt-skip.flag = {models = ["deepseek41"]}
+ no-prompt-skip.help = "a model that stops far prompt rows short runs them through every layer: slower\nreads, the same math from the last prompt token on, another batch shape's rounding"
+ no-prompt-skip.doc = {type = "switch", default = "off", text = "DeepSeek only. Run every row through every layer, the last one up to its attention. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip)"}
+@@ -489,8 +493,8 @@ config.flag = {value = "FILE", scope = "command-line", by_hand = true}
+ config.help = "a JSON file {\"server\": {...}, \"engine\": {...}, \"models\": [{\"model\": FILE, ...}]}: settings named without the dashes. \"server\" holds what the server shares, \"engine\" what applies to every model that takes it, a model entry that model's own; a list gives a flag several values; the command line wins over it, for every model"
+ config.doc = {type = "path", default = "none", text = "The config file. Command line only."}
+ vision.flag = {value = "MODE|GPU", type = "vision", action = "optional", const = "", default = "off", scope = "entry"}
+-vision.help = "image input: off (default), dynamic (inside the engine: it borrows expert-cache slots on the main GPU while it reads an image, no standing VRAM), cpu (no VRAM, slow) or a GPU number, as nvidia-smi numbers them: the encoder sidecar, always on that card"
+-vision.doc = {type = "`off`, `dynamic`, `cpu`, GPU number", default = "`off`", text = "Image input. A GPU number runs a sidecar on that card (a slice of its expert cache). `cpu` is slow. Needs a model with a vision projector. 32 MiB and 64 megapixels per image. [running](../running.md#vision---vision)"}
++vision.help = "image input: off (default), dynamic (inside the engine: it borrows expert-cache slots on the main GPU while it reads an image, no standing VRAM), resident (inside the engine: keeps weights and a capped workspace permanently in VRAM, no slot eviction), cpu (no VRAM, slow) or a GPU number, as nvidia-smi numbers them: the encoder sidecar, always on that card"
++vision.doc = {type = "`off`, `dynamic`, `resident`, `cpu`, GPU number", default = "`off`", text = "Image input. `resident` keeps the in-engine encoder permanently in VRAM (with `vision-max-tokens`). A GPU number runs a sidecar on that card (a slice of its expert cache). `cpu` is slow. Needs a model with a vision projector. 32 MiB and 64 megapixels per image. [running](../running.md#vision---vision)"}
+ vision-exe.flag = {value = "PATH", scope = "entry", by_hand = true}
+ vision-exe.help = "custom path to the basalt-vision executable for a sidecar --vision (cpu or a GPU number); default: basalt-vision beside the engine binary"
+ vision-exe.doc = {type = "path", default = "none", text = "The sidecar encoder executable of a GPU-number or `cpu` `vision`. Default: `basalt-vision` (with the engine's suffix, `.exe` on Windows) beside the engine binary."}
+diff --git a/docs/configuration/basalt_config.schema.json b/docs/configuration/basalt_config.schema.json
+index 58fa652..a66e247 100644
+--- a/docs/configuration/basalt_config.schema.json
++++ b/docs/configuration/basalt_config.schema.json
+@@ -111,7 +111,7 @@
+    "properties": {
+     "max-running": {"type": ["string", "number"], "description": "The most requests that run at once, vLLM's `max_num_seqs` (running.md). 1 given is the same as leaving it out, on every model. The batch windows and the slots' shared buffers are sized for it at start, so more slots reserve more memory. Slots come from the model's KV pool, made beside one conversation of the whole `max-context`, on one card or several: a card that cannot hold them all beside it gets fewer (the start log says how many), never a smaller context. GLM and ERNIE run one slot and refuse it."},
+     "kv-pool": {"anyOf": [{"const": true}, {"type": ["string", "integer"]}], "description": "A model with a KV pool backs every slot's cells from one pool, each slot reaching the whole `max-context`. `true`: it grows and shrinks with the conversations. A count (`300000`, `\"300k\"`, `\"1M\"`): that many tokens of KV held from start, a floor; above it the pool grows and shrinks as with `true`. `\"full\"`: each of `max-running` slots holds its whole `max-context`, all allocated at start and never trimmed (`max-running` 1 holds one). A floor that does not fit is refused with the largest count that does."},
+-    "vision": {"type": ["string", "integer", "null"], "description": "Image input. A GPU number runs a sidecar on that card (a slice of its expert cache). `cpu` is slow. Needs a model with a vision projector. 32 MiB and 64 megapixels per image. [running](../running.md#vision---vision)"},
++    "vision": {"type": ["string", "integer", "null"], "description": "Image input. `resident` keeps the in-engine encoder permanently in VRAM (with `vision-max-tokens`). A GPU number runs a sidecar on that card (a slice of its expert cache). `cpu` is slow. Needs a model with a vision projector. 32 MiB and 64 megapixels per image. [running](../running.md#vision---vision)"},
+     "vision-exe": {"type": "string", "description": "The sidecar encoder executable of a GPU-number or `cpu` `vision`. Default: `basalt-vision` (with the engine's suffix, `.exe` on Windows) beside the engine binary."},
+     "vision-cache-mib": {"type": ["string", "number"], "description": "Server cache for encoded images and videos per encoder. Raise it above the combined embedding size to reuse long videos. Active requests can exceed this budget. Zero drops entries after use. With `media-cache` on, verified bytes also occupy RAM. The engine handle cache has its own limit."},
+     "media-cache": {"type": "boolean", "description": "With `vision` `dynamic`: an image seen before is sent to the engine as the embeddings it still holds, not encoded again, when the engine supports it."},
+@@ -179,6 +179,8 @@
+     "dump-routing": {"type": ["string", "number"], "description": "Routed expert ids and weights per layer and position."},
+     "no-capture": {"type": "boolean", "description": "Run layers directly, not as graphs. Needs `--no-pool`."},
+     "vision-external": {"type": "boolean", "description": "The server takes images whose embeddings come from `basalt-vision --model FILE` (the server's `vision` with a GPU number starts it)."},
++    "vision-resident": {"type": "boolean", "description": "--serve keeps the in-engine image encoder and a capped workspace permanently in VRAM instead of borrowing and refilling expert-cache slots per image (pair with --vision-max-tokens)"},
++    "vision-max-tokens": {"type": ["string", "number"], "description": "cap merged image tokens for in-engine vision (default {default}: 1536 with --vision-resident, model default with --vision)"},
+     "no-prompt-skip": {"type": "boolean", "description": "DeepSeek only. Run every row through every layer, the last one up to its attention. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip)"},
+     "prompt-cache": {"type": ["string", "number"], "description": "Conversation checkpoints a conversation keeps, about 118 MB of RAM each on Flash-Next. `0` reads every prompt from the start."},
+     "checkpoint-pool-mib": {"type": ["string", "number"], "description": "Page-locked RAM the checkpoints of every slot share, held from start (never more than the slots can hold). The pool is capped by the host RAM the load leaves; Flash-Next holds one conversation's checkpoints before its RAM copy, so the slots never take RAM from the experts. Past it the least recently used checkpoint leaves. An asked pool below two checkpoints stops the start; one that the RAM cap leaves below two is turned off with a warning, and the start goes on without a pool."},
+diff --git a/docs/configuration/index.md b/docs/configuration/index.md
+index 03fb54a..ddcf33d 100644
+--- a/docs/configuration/index.md
++++ b/docs/configuration/index.md
+@@ -300,7 +300,7 @@ In `/metrics`, `conversation.bytes` also includes the retained pageable reuse bu
+ <!-- flag rows: server engine -->
+ | Setting | Where | Type, values | Default | What it does |
+ | --- | --- | --- | --- | --- |
+-| `vision` | entry or engine | `off`, `dynamic`, `cpu`, GPU number | `off` | Image input. A GPU number runs a sidecar on that card (a slice of its expert cache). `cpu` is slow. Needs a model with a vision projector. 32 MiB and 64 megapixels per image. [running](../running.md#vision---vision) |
++| `vision` | entry or engine | `off`, `dynamic`, `resident`, `cpu`, GPU number | `off` | Image input. `resident` keeps the in-engine encoder permanently in VRAM (with `vision-max-tokens`). A GPU number runs a sidecar on that card (a slice of its expert cache). `cpu` is slow. Needs a model with a vision projector. 32 MiB and 64 megapixels per image. [running](../running.md#vision---vision) |
+ | `vision-exe` | entry or engine | path | none | The sidecar encoder executable of a GPU-number or `cpu` `vision`. Default: `basalt-vision` (with the engine's suffix, `.exe` on Windows) beside the engine binary. |
+ | `vision-cache-mib` | entry or engine | MiB | 1024 | Server cache for encoded images and videos per encoder. Raise it above the combined embedding size to reuse long videos. Active requests can exceed this budget. Zero drops entries after use. With `media-cache` on, verified bytes also occupy RAM. The engine handle cache has its own limit. |
+ | `media-cache` | entry or engine | switch | off | With `vision` `dynamic`: an image seen before is sent to the engine as the embeddings it still holds, not encoded again, when the engine supports it. |
+diff --git a/include/basalt/model/flag_defaults.hpp b/include/basalt/model/flag_defaults.hpp
+index d065f21..e79db3e 100644
+--- a/include/basalt/model/flag_defaults.hpp
++++ b/include/basalt/model/flag_defaults.hpp
+@@ -26,6 +26,7 @@ inline constexpr int seed = 0;
+ inline constexpr int top_k = 20;
+ inline constexpr double top_p = 0.95;
+ inline constexpr double temperature = 1.0;
++inline constexpr int vision_max_tokens = 0;
+ inline constexpr int prompt_cache = 6;
+ inline constexpr int64_t checkpoint_pool_mib = 4096;
+ inline constexpr int64_t conversation_cache_mib = 0;
+diff --git a/include/basalt/model/flag_table.inc b/include/basalt/model/flag_table.inc
+index a7b5f54..1608760 100644
+--- a/include/basalt/model/flag_table.inc
++++ b/include/basalt/model/flag_table.inc
+@@ -1,9 +1,9 @@
+ // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
+ // table preamble 3557 sha256 ae4442590b8ed6369c176ddb799da725c1dfa5fc0ecec55536da84e8ec6db305
+ //
+-// table engine 72782 sha256 5c5c11bd3f3bd9e5e7c295a583eb8156d142642777d7f31225ccce142f4fd291
++// table engine 73286 sha256 46ada780d9fc61635fbd7388c990077e56df3ec90213ce97cc0d59197f1e3256
+ //
+-// table server 33403 sha256 0c91de2fb64f07d93c68a5812511e7aefe8513cd0fa1b7183794e77339684359
++// table server 33608 sha256 fa032fa6a10bd2b2137fb6c522ed287ddc607a21cae2f9719fbdd4d8e373bfbe
+ //
+ // table bench 12254 sha256 eb2341445906e4b0b83ae3e05553a0e977c67e42ec49c2c171036c78382c55bc
+ //
+@@ -163,6 +163,8 @@ BASALT_FLAG(turn_token, "--turn-token", I64, true, false, 0x0, 0x0, 0, "", "", "
+ BASALT_FLAG_COMMAND(version, "--version")
+ BASALT_FLAG(vision, "--vision", Switch, true, false, 0x0, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(vision_external, "--vision-external", Switch, true, false, 0x0, 0x0, 0, "", "", "basalt")
++BASALT_FLAG(vision_max_tokens, "--vision-max-tokens", Int, false, false, 0x1, 0x7ff, 0, "", "", "basalt")
++BASALT_FLAG(vision_resident, "--vision-resident", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(vram_elastic, "--vram-elastic", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(vram_reserve_mib, "--vram-reserve-mib", Int, true, false, 0x0, 0x0, 0, "", "", "basalt")
+ BASALT_FLAG(vram_segment_mib, "--vram-segment-mib", I64, false, false, 0x1, 0x0, 0, "", "", "basalt")
+diff --git a/include/basalt/models/qwen4exp/vision_geometry.hpp b/include/basalt/models/qwen4exp/vision_geometry.hpp
+index e849fcb..b63b060 100644
+--- a/include/basalt/models/qwen4exp/vision_geometry.hpp
++++ b/include/basalt/models/qwen4exp/vision_geometry.hpp
+@@ -4,8 +4,13 @@
+ #include "basalt/models/qwen4exp/shape.hpp"
+ #include "basalt/vision/preprocess.hpp"
+ 
++#include <algorithm>
++#include <cstdint>
++
+ namespace basalt::models::qwen4exp {
+ 
++inline constexpr int kDefaultResidentVisionMaxTokens = 1536;
++
+ /// Qwen4-35B-A3B takes its processor's own limit (preprocessor_config.json's longest_edge, 16,777,216 pixels: 16,384
+ /// merged tokens); the other shapes keep the shared default. The encoder's arena is sized for the image being read.
+ inline basalt::vision::Geometry vision_geometry() {
+@@ -14,4 +19,21 @@ inline basalt::vision::Geometry vision_geometry() {
+     return g;
+ }
+ 
++/// Resolve the merged-token cap for `--vision-resident` (default 1536, clamped to model geometry).
++inline int resolve_resident_vision_tokens(int requested, const basalt::vision::Geometry& geo) {
++    const int wanted = requested > 0 ? requested : kDefaultResidentVisionMaxTokens;
++    return std::clamp(wanted, geo.min_tokens, geo.max_tokens);
++}
++
++/// Conservative dry-run estimate of resident ViT weights + work arena for `max_tokens` merged tokens.
++/// Matches `CudaEncoder::Impl::work(N)` (for Qwen4 non-hy4/non-pool/non-cls): x, g, act, rope, q/k/v, cuBLAS 32 MiB.
++inline uint64_t resident_vision_plan_bytes(uint64_t mmproj_bytes, int max_tokens) {
++    if (max_tokens <= 0) return mmproj_bytes;
++    const uint64_t n = (uint64_t) max_tokens * 4ull;   // 2x2 merge -> 4 patches per merged token
++    constexpr uint64_t kE = 1152, kF = 4304, kH = 16, kDP = 80;
++    constexpr uint64_t kBlas = 32ull << 20;
++    const uint64_t work = n * (kE * 4 + kF * 4 + kF * 2 + 36 * 2 * 4 + 3 * kH * kDP * 2) + kBlas;
++    return mmproj_bytes + work + (16ull << 20);
++}
++
+ }  // namespace basalt::models::qwen4exp
+diff --git a/include/basalt/program/options.hpp b/include/basalt/program/options.hpp
+index 5da857c..5fc30d7 100644
+--- a/include/basalt/program/options.hpp
++++ b/include/basalt/program/options.hpp
+@@ -182,6 +182,10 @@ struct CommonOptions {
+     /// model file's `vision/mmproj` section in place; its weights stay in pinned host memory; each ENC command borrows
+     /// expert-cache slots, encodes in them and refills them.
+     bool vision_in_engine = false;
++    /// --vision-resident: keep the in-engine ViT weights and a capped workspace permanently resident on CUDA0.
++    bool vision_resident = false;
++    /// --vision-max-tokens N: cap merged image tokens for in-engine vision (0 = 1536 in resident mode, model max otherwise).
++    int vision_max_tokens = 0;
+     /// --serve: how many conversation checkpoints to keep between requests (0 = every request reads its whole prompt
+     /// again).  One is the GDN recurrence of the 36 layers, the QSA indexer tails and the PLE history (~118 MB of host
+     /// RAM); the KV cache itself is positional and stays where it is.
+diff --git a/include/basalt/vision/encoder_cuda.hpp b/include/basalt/vision/encoder_cuda.hpp
+index 6f7ce76..e220634 100644
+--- a/include/basalt/vision/encoder_cuda.hpp
++++ b/include/basalt/vision/encoder_cuda.hpp
+@@ -51,6 +51,8 @@ public:
+     size_t resident_arena_bytes(int max_tokens) const;
+     bool attach(void* arena, size_t bytes, int max_tokens, std::string& err);
+     void detach();
++    /// Free the host-side staged weight copy once weights are permanently resident in device memory.
++    void release_staged_host();
+     bool layers_streamed() const;
+ 
+     /// As CpuEncoder::encode (a picture's 768-wide rows or a video group's 1536-wide ones); the taps copy to the host
+diff --git a/serve/engine/modelfile.py b/serve/engine/modelfile.py
+index 35c8354..d2f828c 100644
+--- a/serve/engine/modelfile.py
++++ b/serve/engine/modelfile.py
+@@ -122,28 +122,30 @@ def model_config(spec: ModelSpec, engine_bin: str) -> dict:
+            "arch": (meta.get("gguf_kv") or {}).get("general.architecture"),
+            "chat_protocol": chat_protocol(meta.get("gguf_kv") or {}), "log": str(cdir / "engine.log"),
+            "tokenizer": tokenizer_files(mf)}
++    in_engine = vision in ("dynamic", "resident")
++    engine_flag = "--vision-resident" if vision == "resident" else "--vision"
+     if vision and (dialect := dialect_for(cfg["arch"])).in_engine_vision:
+-        if vision != "dynamic":
+-            raise ValueError(f"this model's images are encoded in the engine: --vision dynamic, not {vision}")
++        if not in_engine:
++            raise ValueError(f"this model's images are encoded in the engine: --vision dynamic or resident, not {vision}")
+         if dialect.vision_layers_key:
+             if not (meta.get("gguf_kv") or {}).get(dialect.vision_layers_key):
+                 raise ValueError("this model file has no image encoder; drop --vision")
+         elif "vision/mmproj" not in mf.sections:
+             raise ValueError("this model file has no vision projector (vision/mmproj); drop --vision")
+-        args.append("--vision")
+-        cfg["vision"] = {"mode": "dynamic", "gpu": True, "engine_bin": cfg["engine_bin"]}
++        args.append(engine_flag)
++        cfg["vision"] = {"mode": vision, "gpu": True, "engine_bin": cfg["engine_bin"]}
+         return cfg
+-    v = vision_config(mf, engine_bin, sidecar=vision != "dynamic", vision_exe=spec.vision_exe) if vision else None
++    v = vision_config(mf, engine_bin, sidecar=not in_engine, vision_exe=spec.vision_exe) if vision else None
+     if v:
+         v["mode"] = vision
+         v["gpu"] = vision != "cpu"
+-        if vision == "dynamic":
++        if in_engine:
+             v["engine_bin"] = cfg["engine_bin"]         # the in-engine encoder is the engine process: name its image
+         cfg["vision"] = v
+-        # dynamic: the engine encodes, opening the projector inside the model file itself; else the sidecar's
++        # dynamic/resident: the engine encodes, opening the projector inside the model file itself; else the sidecar's
+         # embeddings come in with each image
+-        if vision == "dynamic" and "--vision" not in args:
+-            args.append("--vision")
+-        elif vision != "dynamic" and "--vision-external" not in args:
++        if in_engine and engine_flag not in args:
++            args.append(engine_flag)
++        elif not in_engine and "--vision-external" not in args:
+             args.append("--vision-external")
+     return cfg
+diff --git a/serve/engine/vision.py b/serve/engine/vision.py
+index e9d3ffa..dcc06b0 100644
+--- a/serve/engine/vision.py
++++ b/serve/engine/vision.py
+@@ -729,7 +729,7 @@ class EngineVision(Vision):
+     in_engine = True
+ 
+     def __init__(self, cfg: dict):
+-        self.mode = "dynamic"
++        self.mode = cfg.get("mode") or "dynamic"
+         self._init_workdir(cfg.get("engine_bin"))       # the engine process writes the .part: gate on its image label
+         self.engine = None                              # set by attach() once the engine exists
+         self.stopped = False
+diff --git a/serve/engine/vision_env.py b/serve/engine/vision_env.py
+index b170919..9256ef3 100644
+--- a/serve/engine/vision_env.py
++++ b/serve/engine/vision_env.py
+@@ -85,7 +85,7 @@ def child_env(cfg: dict) -> dict:
+     return env
+ 
+ 
+-VISION_MODES = ("off", "dynamic", "cpu")
++VISION_MODES = ("off", "dynamic", "resident", "cpu")
+ VISION_USAGE = "vision: use one of " + ", ".join(VISION_MODES) + " or a GPU number, as nvidia-smi numbers them"
+ 
+ 
+@@ -138,7 +138,8 @@ def vision_item(vision: dict | None, cfg: dict) -> str | None:
+     gpu = vision_card(vision.get("mode") or "cpu")
+     if gpu is not None:
+         return f"vision=gpu{gpu}"
+-    if vision.get("mode") == "dynamic":
++    if vision.get("mode") in ("dynamic", "resident"):
+         listed = gpu_list(cfg)
+-        return f"vision=gpu{listed[0] if listed else 0}"
++        suffix = "(resident)" if vision.get("mode") == "resident" else ""
++        return f"vision=gpu{listed[0] if listed else 0}{suffix}"
+     return "vision=cpu"
+diff --git a/serve/server.py b/serve/server.py
+index 1b3c3b3..e4228d6 100644
+--- a/serve/server.py
++++ b/serve/server.py
+@@ -151,7 +151,7 @@ def tokenizer_of(files: dict):
+ def drop_sidecar_vision(cfg: dict) -> None:
+     """Only a sidecar encoder holds VRAM before the first request; `dynamic` encodes inside the engine, which the
+     request loads first anyway."""
+-    if not cfg.get("vision") or cfg["vision"].get("mode") == "dynamic":
++    if not cfg.get("vision") or cfg["vision"].get("mode") in ("dynamic", "resident"):
+         return
+     print(tagged("warning", "lazy loading drops a sidecar image encoder, vision off; --vision dynamic stays on"), flush=True)
+     del cfg["vision"]
+@@ -268,7 +268,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
+             print(line, flush=True)
+         if cfg.get("vision"):
+             mode = cfg["vision"].get("mode")
+-            if mode == "dynamic":
++            if mode in ("dynamic", "resident"):
+                 vision = EngineVision({**cfg["vision"], "media_cache": a.media_cache})
+             else:
+                 vision = Vision(cfg["vision"], log=cfg.get("log"), env=vision_env(env, mode), start=not multi)
+diff --git a/serve/start_models.py b/serve/start_models.py
+index 8fe4654..37c06b0 100644
+--- a/serve/start_models.py
++++ b/serve/start_models.py
+@@ -110,7 +110,13 @@ def print_gpu_plan(settings) -> int:
+         fail(str(e))
+     words = ["--serve", *words]
+     if a.vision != "off":
+-        words.append("--vision" if a.vision == "dynamic" else "--vision-external")
++        words.append(
++            "--vision-resident"
++            if a.vision == "resident"
++            else "--vision"
++            if a.vision == "dynamic"
++            else "--vision-external"
++        )
+     try:
+         answer = model_plan(a.engine_bin, a.model, a.gpu, words, a.gpu_mode, a.gpu_share)
+     except ValueError as e:
+diff --git a/src/models/qwen4exp/load/context.hpp b/src/models/qwen4exp/load/context.hpp
+index fcd1d0b..e50fe0c 100644
+--- a/src/models/qwen4exp/load/context.hpp
++++ b/src/models/qwen4exp/load/context.hpp
+@@ -75,6 +75,8 @@ struct Context {
+     basalt::kernels::PleTable* ple_table = nullptr;
+     basalt::vision::CudaEncoder* vis_enc = nullptr;
+     basalt::vision::CudaEncoder* aux_vis_enc = nullptr;
++    void* vis_resident_buf = nullptr;
++    int vis_resident_tokens = 0;
+     float ** d_parts = nullptr;
+     std::vector<std::unique_ptr<GpuStage>>* stages = nullptr;
+     GpuStage *const* last_st = nullptr;
+diff --git a/src/models/qwen4exp/load/dispatch.cpp b/src/models/qwen4exp/load/dispatch.cpp
+index 82dc1e2..616cfb0 100644
+--- a/src/models/qwen4exp/load/dispatch.cpp
++++ b/src/models/qwen4exp/load/dispatch.cpp
+@@ -190,6 +190,8 @@ int dispatch(Context& context) {
+             .ple_table = ple_table,
+             .vis_enc = vis_enc,
+             .aux_vis_enc = context.aux_vis_enc,
++            .vis_resident_buf = context.vis_resident_buf,
++            .vis_resident_tokens = context.vis_resident_tokens,
+             .stages = stages,
+             .last_st = last_st,
+             .tp = tp,
+diff --git a/src/models/qwen4exp/load/memory_plan.cpp b/src/models/qwen4exp/load/memory_plan.cpp
+index 5e5139b..8522084 100644
+--- a/src/models/qwen4exp/load/memory_plan.cpp
++++ b/src/models/qwen4exp/load/memory_plan.cpp
+@@ -51,6 +51,7 @@
+ #include "models/qwen4exp/serve/pool_floor_room.hpp"
+ #include "models/qwen4exp/serve/runtime_figures.hpp"
+ #include "models/qwen4exp/meta.hpp"
++#include "basalt/models/qwen4exp/vision_geometry.hpp"
+ 
+ namespace basalt::models::qwen4exp {
+ namespace {
+@@ -664,6 +665,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
+         p.host.pinned += 2 * k.dflash2_book;
+     }
+     c.workspace += core::cuda_malloc_bytes((uint64_t) n_vocab * 4);   // the logits
++    if (o.vision_resident && o.serve && !tensor && !srcs.vision.empty()) {
++        const int cap = resolve_resident_vision_tokens(o.vision_max_tokens, vision_geometry());
++        c.workspace += resident_vision_plan_bytes(srcs.vision.bytes, cap);
++    }
+     // the MTP drafter where the block drafter does not run (run_engine): its K/V on CUDA0 counts toward the KV floor
+     const core::ModelGeometry* draft_ptr = k.has_mtp ? &k.draft : nullptr;
+     const bool mtp_on = draft_ptr != nullptr && spec >= 2;
+diff --git a/src/models/qwen4exp/load/vision.cpp b/src/models/qwen4exp/load/vision.cpp
+index 8761de7..c55f57a 100644
+--- a/src/models/qwen4exp/load/vision.cpp
++++ b/src/models/qwen4exp/load/vision.cpp
+@@ -208,12 +208,29 @@ int vision(Context& context) {
+         }
+     }
+ 
+-    // Warm the encoder in a temporary arena before sizing the expert cache. A request borrows cache slots
+-    // or, in tensor mode, allocates its own arena on the second card.
++    // Warm the encoder before sizing the expert cache. In --vision-resident mode keep the weights and a capped
++    // workspace permanently in VRAM on CUDA0; otherwise a request borrows cache slots (or allocates on TP=2's rank 1).
+     basalt::vision::CudaEncoder vis_enc;
+     std::unique_ptr<basalt::vision::CudaEncoder> aux_vis_enc;
+-    const int vis_max_tokens = vision_geometry().max_tokens;
++    void* vis_resident_buf = nullptr;
++    int vis_resident_tokens = 0;
++    struct ResidentVisGuard {
++        basalt::vision::CudaEncoder& enc;
++        void*& buf;
++        ~ResidentVisGuard() {
++            if (buf != nullptr) {
++                enc.detach();
++                cudaFree(buf);
++                buf = nullptr;
++            }
++        }
++    } resident_vis_guard{vis_enc, vis_resident_buf};
++    const basalt::vision::Geometry geo = vision_geometry();
+     const bool tp_on = context.tp != nullptr && context.tp->active;
++    const bool use_resident = o.vision_resident && o.serve && !tp_on;
++    const int vis_max_tokens = use_resident
++        ? resolve_resident_vision_tokens(o.vision_max_tokens, geo)
++        : (o.vision_max_tokens > 0 ? std::clamp(o.vision_max_tokens, geo.min_tokens, geo.max_tokens) : geo.max_tokens);
+     if (o.vision_in_engine && o.serve) {
+         const auto t0 = Clock::now();
+         const basalt::core::OnDevice on_vis(tp_on ? context.tp->dev : 0);
+@@ -225,36 +242,49 @@ int vision(Context& context) {
+             return 1;
+         }
+         mp.release();
++        const double weights = (double) vis_enc.weights_bytes() / 1048576.0;
++        const char* memory = vis_enc.weights_pinned() ? "pinned" : "pageable";
++        const size_t tmp_bytes = use_resident ? vis_enc.resident_arena_bytes(vis_max_tokens) : vis_enc.arena_bytes(vis_max_tokens);
+         void* tmp = nullptr;
+-        const size_t tmp_bytes = vis_enc.arena_bytes(vis_max_tokens);
+         if (cudaMalloc(&tmp, tmp_bytes) != cudaSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
++            if (tmp != nullptr) cudaFree(tmp);
+             basalt::log::error("basalt generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
+             return 1;
+         }
++        if (use_resident) vis_resident_buf = tmp;
++        basalt::vision::Geometry warm_geo = geo;
++        warm_geo.max_tokens = vis_max_tokens;
+         const basalt::vision::Image gray{2048, 2048, std::vector<uint8_t>((size_t) 2048 * 2048 * 3, 128)};
+-        const basalt::vision::Geometry geo = vision_geometry();
+-        const basalt::vision::Size sz = basalt::vision::fit_size(gray.w, gray.h, geo);
++        const basalt::vision::Size sz = basalt::vision::fit_size(gray.w, gray.h, warm_geo);
+         std::vector<float> planar, patches, out;
+         basalt::vision::normalize_planar(basalt::vision::to_canvas(gray, sz), planar);
+-        basalt::vision::patchify(planar, sz, geo, patches);
++        basalt::vision::patchify(planar, sz, warm_geo, patches);
+         const bool warm = vis_enc.encode(patches, sz, out);
+-        vis_enc.detach();
+-        cudaFree(tmp);
++        if (!use_resident) {
++            vis_enc.detach();
++            cudaFree(tmp);
++        }
+         if (!warm) {
+             basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
+             return 1;
+         }
+-        const double weights = (double) vis_enc.weights_bytes() / 1048576.0;
+-        const char* memory = vis_enc.weights_pinned() ? "pinned" : "pageable";
+         const double seconds = std::chrono::duration<double>(Clock::now() - t0).count();
+-        if (tp_on)
++        if (use_resident) {
++            vis_enc.release_staged_host();
++            vis_resident_tokens = vis_max_tokens;
++            const double ws_mib = (double) (tmp_bytes - vis_enc.weights_bytes()) / 1048576.0;
++            basalt::log::info("basalt serve", "image encoder resident on CUDA0: %.0f MiB weights + %.0f MiB workspace = "
++                              "%.2f GiB (max %d tokens, %.1f s)",
++                              weights, ws_mib, (double) tmp_bytes / 1073741824.0, vis_max_tokens, seconds);
++        } else if (tp_on) {
+             basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in %s memory, an image allocates "
+                               "up to %.2f GiB of free VRAM on CUDA%d while it is read (%.1f s)",
+                               weights, memory, (double) tmp_bytes / 1073741824.0, context.tp->dev, seconds);
+-        else
++        } else {
+             basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in %s memory, an image borrows up "
+                               "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
+                               weights, memory, (double) tmp_bytes / 1073741824.0, seconds);
++        }
+ 
+         // A TP request normally encodes on the second card. The independent CUDA0 tower borrows the primary tower's
+         // immutable staged host image; it creates no CUDA objects until a request has passed pair admission.
+@@ -282,6 +312,8 @@ int vision(Context& context) {
+ 
+     context.ple_table = &ple_table;
+     context.vis_enc = &vis_enc;
++    context.vis_resident_buf = vis_resident_buf;
++    context.vis_resident_tokens = vis_resident_tokens;
+     context.d_parts = &d_parts;
+     return sessions(context);
+ }
+diff --git a/src/models/qwen4exp/serve/runtime_figures.hpp b/src/models/qwen4exp/serve/runtime_figures.hpp
+index 7b6d604..ebc387c 100644
+--- a/src/models/qwen4exp/serve/runtime_figures.hpp
++++ b/src/models/qwen4exp/serve/runtime_figures.hpp
+@@ -83,6 +83,8 @@ struct Context {
+     basalt::kernels::PleTable& ple_table;
+     basalt::vision::CudaEncoder& vis_enc;
+     basalt::vision::CudaEncoder* aux_vis_enc;
++    void* vis_resident_buf = nullptr;
++    int vis_resident_tokens = 0;
+     std::vector<std::unique_ptr<engine_local::GpuStage>>& stages;
+     engine_local::GpuStage* const& last_st;
+     engine_local::TpPeer& tp;
+diff --git a/src/models/qwen4exp/serve/vision.cpp b/src/models/qwen4exp/serve/vision.cpp
+index c500207..e99bf82 100644
+--- a/src/models/qwen4exp/serve/vision.cpp
++++ b/src/models/qwen4exp/serve/vision.cpp
+@@ -273,6 +273,11 @@ Result Engine::slot_embeddings(int b, const float* rows, int n_rows, int64_t pos
+ // Take the limit once so an image keeps its rows across turns, even as the cache lends slots to KV.
+ void Engine::size_vision() {
+     if (!o.vision_in_engine) return;
++    if (vis_resident_buf != nullptr) {
++        vis_max_tokens = vis_resident_tokens;
++        vis_cache_limit = vis_resident_tokens;
++        return;
++    }
+     const auto geo = vision_geometry();
+     const auto bytes = [&](int tokens) { return vis_enc.arena_bytes(tokens); };
+     if (!tp.active) {
+@@ -322,6 +327,12 @@ void Engine::size_vision() {
+ // missing meanwhile, and vis_detach gives each its expert back from RAM or the mapped experts file.
+ bool Engine::vis_attach(int64_t tokens, std::string& e) {
+     if (!o.vision_in_engine) { e = "this engine was started without --vision"; return false; }
++    if (vis_resident_buf != nullptr) {
++        if (tokens <= vis_resident_tokens) return true;
++        e = "image exceeds resident vision cap (" + std::to_string(tokens) + " > " +
++            std::to_string(vis_resident_tokens) + " tokens)";
++        return false;
++    }
+     if (tp.active) {
+         if (vis_attached_tokens >= tokens) return true;
+         if (vis_attached_tokens > 0) vis_detach();
+@@ -463,6 +474,7 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
+ // off the card: what next needs every loan home (an image, a KV move, VRAM) tries it again, and a prompt read may take
+ // the slots over.
+ void Engine::vis_detach() {
++    if (vis_resident_buf != nullptr) return;
+     if (tp.active) {
+         const basalt::core::OnDevice on_vis(tp.dev);
+         if (vis_attached_tokens > 0) vis_enc.detach();
+diff --git a/src/program/cli/arguments.cpp b/src/program/cli/arguments.cpp
+index dfc0c57..e078549 100644
+--- a/src/program/cli/arguments.cpp
++++ b/src/program/cli/arguments.cpp
+@@ -214,6 +214,8 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
+     case Flag::reproducible: o.reproducible = true; break;
+     case Flag::vision: o.vision = true; o.vision_in_engine = true; break;
+     case Flag::vision_external: o.vision = true; break;
++    case Flag::vision_resident: o.vision = true; o.vision_in_engine = true; o.vision_resident = true; break;
++    case Flag::vision_max_tokens: o.vision_max_tokens = (int) v.number; break;
+     case Flag::prompt_cache: o.prompt_cache = (int) v.number; break;
+     case Flag::prompt_cache_every: o.prompt_cache_every = v.number; break;
+     case Flag::late_edit_checkpoint: o.late_edit_checkpoint = true; break;
+diff --git a/src/program/cli/flag_help.inc b/src/program/cli/flag_help.inc
+index 34cc6e1..29860be 100644
+--- a/src/program/cli/flag_help.inc
++++ b/src/program/cli/flag_help.inc
+@@ -82,6 +82,11 @@
+ "                       for the encoder and give them back refilled\n"
+ "  --vision-external    --serve takes images whose embeddings come from basalt-vision --model FILE\n"
+ "                       (GENI requests)\n"
++"  --vision-resident    --serve keeps the in-engine image encoder and a capped workspace permanently in VRAM\n"
++"                       instead of borrowing and refilling expert-cache slots per image (pair with\n"
++"                       --vision-max-tokens)\n"
++"  --vision-max-tokens N  cap merged image tokens for in-engine vision (default 0: 1536 with\n"
++"                       --vision-resident, model default with --vision)\n"
+ "  --no-prompt-skip     a model that stops far prompt rows short runs them through every layer: slower\n"
+ "                       reads, the same math from the last prompt token on, another batch shape's rounding\n"
+ "  --prompt-cache N     --serve: keep N conversation checkpoints between requests (default 6, ~118 MB\n"
+diff --git a/src/vision/encoder_cuda.cu b/src/vision/encoder_cuda.cu
+index d4dbf73..5678f35 100644
+--- a/src/vision/encoder_cuda.cu
++++ b/src/vision/encoder_cuda.cu
+@@ -721,6 +721,7 @@ bool CudaEncoder::attach(void* arena, size_t bytes, int max_tokens, std::string&
+     return false;
+ }
+ void CudaEncoder::detach() { impl_->detach(); }
++void CudaEncoder::release_staged_host() { impl_->release_image(); }
+ bool CudaEncoder::layers_streamed() const { return impl_->layerwise; }
+ size_t CudaEncoder::device_bytes() const { return impl_->arena_size; }
+ std::string CudaEncoder::last_error() const { return impl_->err; }

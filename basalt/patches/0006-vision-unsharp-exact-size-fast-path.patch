@@ -1,0 +1,73 @@
+# Patch 0006: Apply --vision-unsharp on exact-size GPU patchify fast path
+# Base: jesdga95/basalt @ 65ab75e (MIT License)
+
+diff --git a/src/vision/encoder_cuda.cu b/src/vision/encoder_cuda.cu
+index f37d842..8a3f380 100644
+--- a/src/vision/encoder_cuda.cu
++++ b/src/vision/encoder_cuda.cu
+@@ -571,7 +571,7 @@ struct CudaEncoder::Impl {
+         const int n = (int) n64;
+         if (px.w == canvas.w && px.h == canvas.h) {
+             launch_qwen4_patch_rows(d_raw, px.w, px.h, px.stride, bpp, r_idx, g_idx, b_idx, px.bottom_up,
+-                                    gx, d_patches, n, stream);
++                                    gx, unsharp_amount, d_patches, n, stream);
+         } else {
+             launch_qwen4_resize_patch_rows(d_raw, px.w, px.h, px.stride, bpp, r_idx, g_idx, b_idx, px.bottom_up,
+                                            canvas.w, canvas.h, gx, unsharp_amount, d_patches, n, stream);
+diff --git a/src/vision/vision_kernels.cu b/src/vision/vision_kernels.cu
+index 7ab4634..e826172 100644
+--- a/src/vision/vision_kernels.cu
++++ b/src/vision/vision_kernels.cu
+@@ -582,7 +582,8 @@ __device__ __forceinline__ float area_sample_raw(const uint8_t* raw, int src_w,
+ }
+ 
+ __global__ void qwen4_patch_rows_k(const uint8_t* raw, int w, int h, int stride, int bpp,
+-                                   int r_idx, int g_idx, int b_idx, bool bottom_up, int gx, float* patches) {
++                                   int r_idx, int g_idx, int b_idx, bool bottom_up, int gx,
++                                   float unsharp_amount, float* patches) {
+     constexpr int P = 16, PP = P * P;
+     const int t = blockIdx.x;
+     int py, px;
+@@ -594,7 +595,15 @@ __global__ void qwen4_patch_rows_k(const uint8_t* raw, int w, int h, int stride,
+         const int Y = py * P + rem / P;
+         const int sy = bottom_up ? (h - 1 - Y) : Y;
+         const int ch = c == 0 ? r_idx : (c == 1 ? g_idx : b_idx);
+-        const float v = (float) raw[(size_t) sy * (size_t) stride + (size_t) X * (size_t) bpp + (size_t) ch];
++        float v = (float) raw[(size_t) sy * (size_t) stride + (size_t) X * (size_t) bpp + (size_t) ch];
++        if (unsharp_amount > 0.0f) {
++            const float n0 = sample_raw_channel(raw, w, h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, X - 1, Y, c);
++            const float n1 = sample_raw_channel(raw, w, h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, X + 1, Y, c);
++            const float n2 = sample_raw_channel(raw, w, h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, X, Y - 1, c);
++            const float n3 = sample_raw_channel(raw, w, h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, X, Y + 1, c);
++            const float blur = 0.25f * (n0 + n1 + n2 + n3);
++            v = fminf(255.0f, fmaxf(0.0f, v + unsharp_amount * (v - blur)));
++        }
+         dst[j] = (v - 127.5f) * (1.0f / 127.5f);
+     }
+ }
+@@ -627,8 +636,10 @@ __global__ void qwen4_resize_patch_rows_k(const uint8_t* raw, int src_w, int src
+ }  // namespace
+ 
+ void launch_qwen4_patch_rows(const uint8_t* raw, int w, int h, int stride, int bpp, int r_idx, int g_idx, int b_idx,
+-                             bool bottom_up, int gx, float* patches, int n, cudaStream_t s) {
+-    if (n > 0) qwen4_patch_rows_k<<<n, 256, 0, s>>>(raw, w, h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, gx, patches);
++                             bool bottom_up, int gx, float unsharp_amount, float* patches, int n, cudaStream_t s) {
++    if (n > 0)
++        qwen4_patch_rows_k<<<n, 256, 0, s>>>(raw, w, h, stride, bpp, r_idx, g_idx, b_idx, bottom_up, gx,
++                                             unsharp_amount, patches);
+ }
+ 
+ void launch_qwen4_resize_patch_rows(const uint8_t* raw, int src_w, int src_h, int stride, int bpp, int r_idx,
+diff --git a/src/vision/vision_kernels.cuh b/src/vision/vision_kernels.cuh
+index 7934472..251d444 100644
+--- a/src/vision/vision_kernels.cuh
++++ b/src/vision/vision_kernels.cuh
+@@ -109,7 +109,7 @@ void launch_pool_finish(const float* x, const float* bias, const float* scale, _
+ 
+ // Fused raw-pixel -> Qwen4 2x2 merge-order 16x16 fp32 patch rows (zero-stbi, zero-CPU-copy fast path).
+ void launch_qwen4_patch_rows(const uint8_t* raw, int w, int h, int stride, int bpp, int r_idx, int g_idx, int b_idx,
+-                             bool bottom_up, int gx, float* patches, int n, cudaStream_t s);
++                             bool bottom_up, int gx, float unsharp_amount, float* patches, int n, cudaStream_t s);
+ void launch_qwen4_resize_patch_rows(const uint8_t* raw, int src_w, int src_h, int stride, int bpp, int r_idx,
+                                     int g_idx, int b_idx, bool bottom_up, int dst_w, int dst_h, int gx,
+                                     float unsharp_amount, float* patches, int n, cudaStream_t s);

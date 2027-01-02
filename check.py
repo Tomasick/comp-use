@@ -54,6 +54,7 @@ def discover_files() -> tuple[list[Path], list[Path], list[Path]]:
             ROOT / "install.sh",
             ROOT / "start.sh",
             ROOT / "start_hud.sh",
+            ROOT / "basalt" / "apply_patches.sh",
         )
         if p.is_file()
     ]
